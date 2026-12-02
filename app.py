@@ -38,6 +38,8 @@ class MatchPlayer(db.Model):
     player_id = db.Column(db.Integer, db.ForeignKey('player.id'), nullable=False)
     # (The old 'paid' column is still in the database but no longer used:
     #  payments come only from the Receipts on the Finances page.)
+    # A "freebie": the player played but is not charged for this match
+    free = db.Column(db.Boolean, nullable=False, default=False)
     player = db.relationship('Player')
 
 class Expense(db.Model):
@@ -97,6 +99,7 @@ with app.app_context():
     db.create_all()
     # Database additions (safe to run every start-up)
     add_column_if_missing('match', 'fee', 'fee FLOAT NOT NULL DEFAULT 10.0')
+    add_column_if_missing('match_player', 'free', 'free BOOLEAN NOT NULL DEFAULT 0')
     for key, default in (('opening_balance', '0.0'), ('match_fee', '10.0')):
         if not db.session.get(Setting, key):
             try:
@@ -204,7 +207,7 @@ TEMPLATE = """
                         {% for stat in player_stats %}
                         <tr>
                             <td class="py-3 px-4 font-medium">{{ stat.player.name }}</td>
-                            <td class="py-3 px-4">{{ stat.matches_played }}</td>
+                            <td class="py-3 px-4">{{ stat.matches_played }}{% if stat.freebies %} <span class="text-xs text-sky-600">({{ stat.freebies }} free)</span>{% endif %}</td>
                             <td class="py-3 px-4">£{{ "%.2f"|format(stat.total_owed) }}</td>
                             <td class="py-3 px-4 text-emerald-600">£{{ "%.2f"|format(stat.total_paid) }}</td>
                             <td class="py-3 px-4 font-semibold whitespace-nowrap">
@@ -227,7 +230,7 @@ TEMPLATE = """
         <!-- GRID VIEW MATRIX -->
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
             <h2 class="text-xl font-bold mb-2">Match Attendance Matrix</h2>
-            <p class="text-xs text-slate-400 mb-6">Tick marks (✓) indicate players who participated in each round.</p>
+            <p class="text-xs text-slate-400 mb-6">✓ = played, <span class="text-sky-600 font-bold">F</span> = played as a freebie (not charged).</p>
             <div class="overflow-x-auto">
                 <table class="w-auto text-left border-collapse border border-slate-200 text-sm">
                     <thead>
@@ -244,7 +247,9 @@ TEMPLATE = """
                             <td class="py-3 px-4 border-r border-slate-200 font-medium text-slate-800">{{ stat.player.name }}</td>
                             {% for m in matches %}
                             <td class="py-3 px-3 border-r border-slate-200 text-center font-bold text-emerald-600">
-                                {% if m.id in stat.match_ids_played %}
+                                {% if m.id in stat.match_ids_free %}
+                                    <span class="text-sky-600">F</span>
+                                {% elif m.id in stat.match_ids_played %}
                                     ✓
                                 {% else %}
                                     <span class="text-slate-200">-</span>
@@ -335,7 +340,7 @@ TEMPLATE = """
                 <h2 class="text-xl font-bold mb-4">Matches & Lineups</h2>
                 <div class="space-y-6">
                     {% for m in matches %}
-                    <div class="border border-slate-200 rounded-lg p-4">
+                    <div id="match-{{ m.id }}" class="border border-slate-200 rounded-lg p-4 scroll-mt-4">
                         <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
                             <div>
                                 <span class="font-bold text-slate-800">{{ m.date }} vs {{ m.opponent }}</span>
@@ -370,26 +375,44 @@ TEMPLATE = """
                             </form>
                         </details>
                         <div class="mb-3 text-xs text-slate-500">
-                            Players played:
-                            {% for mp in m.lineup %}
-                                <span class="inline-flex items-center gap-1 bg-slate-100 px-2 py-1 rounded ml-1 mb-1">
-                                    {{ mp.player.name }}
-                                    <a href="/matches/remove_player/{{ mp.id }}" onclick="requirePin(event)" class="text-rose-400 hover:text-rose-600 ml-1">×</a>
+                            Players played ({{ m.lineup|length }}):
+                            {% for mp in m.lineup|sort(attribute='player.name') %}
+                                <span class="inline-flex items-center gap-1 {% if mp.free %}bg-sky-50 text-sky-800{% else %}bg-slate-100{% endif %} px-2 py-1 rounded ml-1 mb-1">
+                                    {{ mp.player.name }}{% if mp.free %} <span class="font-semibold">(freebie)</span>{% endif %}
                                 </span>
                             {% else %}
-                                <span class="italic">No players assigned yet.</span>
+                                <span class="italic">No players picked yet.</span>
                             {% endfor %}
                         </div>
-                        <form method="POST" action="/matches/assign/{{ m.id }}" onsubmit="requirePin(event)" class="flex gap-2">
-                            <select name="player_id" class="text-sm px-2 py-1 border border-slate-300 rounded-lg flex-1">
-                                {% for player in players %}
-                                    {% if player.active %}
-                                    <option value="{{ player.id }}">{{ player.name }}</option>
+                        {% set in_lineup = {} %}
+                        {% for mp in m.lineup %}{% set _ = in_lineup.update({mp.player_id: mp.free}) %}{% endfor %}
+                        <details>
+                            <summary class="text-xs text-slate-600 hover:text-emerald-600 font-medium cursor-pointer">Pick players</summary>
+                            <form method="POST" action="/matches/lineup/{{ m.id }}" onsubmit="requirePin(event)" class="mt-2">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
+                                    <div class="flex justify-between text-xs text-slate-400 uppercase px-2 py-1"><span>Player</span><span>Played &nbsp; Freebie</span></div>
+                                    <div class="hidden sm:flex justify-between text-xs text-slate-400 uppercase px-2 py-1"><span>Player</span><span>Played &nbsp; Freebie</span></div>
+                                    {% for player in players %}
+                                    {% if player.active or player.id in in_lineup %}
+                                    <div class="flex items-center justify-between border-b border-slate-100 px-2 py-2 text-sm">
+                                        <span>{{ player.name }}{% if not player.active %} <span class="text-xs text-slate-400">(inactive)</span>{% endif %}</span>
+                                        <span class="flex items-center gap-8 pr-3">
+                                            <input type="checkbox" name="played" value="{{ player.id }}" id="p{{ m.id }}_{{ player.id }}"
+                                                   {% if player.id in in_lineup %}checked{% endif %}
+                                                   onchange="if (!this.checked) document.getElementById('f{{ m.id }}_{{ player.id }}').checked = false"
+                                                   class="w-5 h-5 accent-emerald-600">
+                                            <input type="checkbox" name="free" value="{{ player.id }}" id="f{{ m.id }}_{{ player.id }}"
+                                                   {% if in_lineup.get(player.id) %}checked{% endif %}
+                                                   onchange="if (this.checked) document.getElementById('p{{ m.id }}_{{ player.id }}').checked = true"
+                                                   class="w-5 h-5 accent-sky-600">
+                                        </span>
+                                    </div>
                                     {% endif %}
-                                {% endfor %}
-                            </select>
-                            <button type="submit" class="px-3 py-1 bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium rounded-lg">Add Player</button>
-                        </form>
+                                    {% endfor %}
+                                </div>
+                                <button type="submit" class="mt-3 w-full sm:w-auto px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg">Save players</button>
+                            </form>
+                        </details>
                     </div>
                     {% endfor %}
                 </div>
@@ -533,8 +556,9 @@ def get_player_stats():
         match_entries = MatchPlayer.query.filter_by(player_id=p.id).all()
         played = len(match_entries)
         match_ids_played = [me.match_id for me in match_entries]
-        # Each match charges its own fee
-        total_owed = round(sum(me.match.fee for me in match_entries), 2)
+        match_ids_free = [me.match_id for me in match_entries if me.free]
+        # Each match charges its own fee; freebies are not charged
+        total_owed = round(sum(me.match.fee for me in match_entries if not me.free), 2)
 
         # Payments come only from the Receipts logged on the Finances page
         total_paid = round(db.session.query(db.func.sum(Receipt.amount)).filter_by(player_id=p.id).scalar() or 0.0, 2)
@@ -544,6 +568,8 @@ def get_player_stats():
             'player': p,
             'matches_played': played,
             'match_ids_played': match_ids_played,
+            'match_ids_free': match_ids_free,
+            'freebies': len(match_ids_free),
             'total_owed': total_owed,
             'total_paid': total_paid,
             'outstanding': max(0.0, balance),
@@ -664,26 +690,26 @@ def delete_match(match_id):
     db.session.commit()
     return redirect(url_for('matches_page'))
 
-@app.route('/matches/assign/<int:match_id>', methods=['POST'])
-def assign_player(match_id):
+@app.route('/matches/lineup/<int:match_id>', methods=['POST'])
+def save_lineup(match_id):
+    """Save the ticked players for a match (Played and Freebie ticks)."""
     if not session.get('admin'):
         return redirect(url_for('matches_page'))
-    player_id = request.form.get('player_id')
-    if player_id:
-        existing = MatchPlayer.query.filter_by(match_id=match_id, player_id=player_id).first()
-        if not existing:
-            db.session.add(MatchPlayer(match_id=match_id, player_id=player_id))
-            db.session.commit()
-    return redirect(url_for('matches_page'))
+    m = Match.query.get_or_404(match_id)
+    valid_ids = {p.id for p in Player.query.all()}
+    free_ids = {int(x) for x in request.form.getlist('free') if x.isdigit()} & valid_ids
+    played_ids = ({int(x) for x in request.form.getlist('played') if x.isdigit()} & valid_ids) | free_ids
 
-@app.route('/matches/remove_player/<int:mp_id>')
-def remove_player(mp_id):
-    if not session.get('admin'):
-        return redirect(url_for('matches_page'))
-    mp = MatchPlayer.query.get_or_404(mp_id)
-    db.session.delete(mp)
+    current = {mp.player_id: mp for mp in m.lineup}
+    for player_id, mp in current.items():
+        if player_id not in played_ids:
+            db.session.delete(mp)              # unticked: remove from this match
+        else:
+            mp.free = player_id in free_ids    # still playing: update freebie
+    for player_id in played_ids - set(current):
+        db.session.add(MatchPlayer(match_id=m.id, player_id=player_id, free=player_id in free_ids))
     db.session.commit()
-    return redirect(url_for('matches_page'))
+    return redirect(url_for('matches_page') + f'#match-{m.id}')
 
 @app.route('/finances')
 def finances_page():
