@@ -120,7 +120,7 @@ TEMPLATE = """
 </head>
 <body class="bg-slate-50 text-slate-800 min-p-6">
     <div class="max-w-7xl mx-auto p-4 sm:p-6">
-        <header class="mb-8 flex flex-col md:flex-row justify-between items-center bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+        <header class="print:hidden mb-8 flex flex-col md:flex-row justify-between items-center bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <div>
                 <h1 class="text-3xl font-extrabold text-emerald-700">Deer Park 2 - Squash Team Manager</h1>
                 <p class="text-slate-500 text-sm mt-1">Match tracking, player fees & team kitty balance</p>
@@ -131,6 +131,7 @@ TEMPLATE = """
                 <a href="/players" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Players</a>
                 <a href="/matches" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Matches</a>
                 <a href="/finances" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Finances</a>
+                <a href="/statement" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Statement</a>
                 
                 {% if session.get('admin') %}
                     <span class="ml-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">Unlocked (Admin)</span>
@@ -417,6 +418,75 @@ TEMPLATE = """
                     {% endfor %}
                 </div>
             </div>
+        </div>
+
+        {% elif active_tab == 'statement' %}
+        <!-- KITTY STATEMENT -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 print:shadow-none print:border-0 print:p-0">
+            <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+                <div>
+                    <h2 class="text-xl font-bold">Kitty Statement</h2>
+                    <p class="text-sm text-slate-500">Deer Park 2 squash team &middot;
+                        {% if date_from or date_to %}{{ date_from|uk_date if date_from else 'Start' }} to {{ date_to|uk_date if date_to else 'today' }}{% else %}All entries{% endif %}</p>
+                </div>
+                <form method="GET" action="/statement" class="print:hidden flex flex-wrap items-end gap-2">
+                    <div>
+                        <label class="block text-xs text-slate-500 mb-1">From</label>
+                        <input type="date" name="from" value="{{ date_from }}" class="text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-slate-500 mb-1">To</label>
+                        <input type="date" name="to" value="{{ date_to }}" class="text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                    </div>
+                    <button type="submit" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium rounded-lg">Show</button>
+                    {% if date_from or date_to %}<a href="/statement" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-xs font-medium rounded-lg">All</a>{% endif %}
+                    <button type="button" onclick="window.print()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg">Print</button>
+                </form>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse text-sm">
+                    <thead>
+                        <tr class="border-b-2 border-slate-300 text-xs text-slate-500 uppercase">
+                            <th class="py-2 px-2 whitespace-nowrap">Date</th>
+                            <th class="py-2 px-2">Details</th>
+                            <th class="py-2 px-2 text-right whitespace-nowrap">Money In</th>
+                            <th class="py-2 px-2 text-right whitespace-nowrap">Money Out</th>
+                            <th class="py-2 px-2 text-right">Balance</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        <tr class="bg-slate-50 font-medium">
+                            <td class="py-2 px-2 whitespace-nowrap">{{ date_from|uk_date if date_from else '' }}</td>
+                            <td class="py-2 px-2">{{ 'Balance brought forward' if date_from else 'Opening balance' }}</td>
+                            <td class="py-2 px-2"></td>
+                            <td class="py-2 px-2"></td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap">{{ statement.opening|money }}</td>
+                        </tr>
+                        {% for line in statement.lines %}
+                        <tr>
+                            <td class="py-2 px-2 whitespace-nowrap">{{ line.date|uk_date }}</td>
+                            <td class="py-2 px-2">{{ line.details }}</td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap text-emerald-700">{{ line.money_in|money if line.money_in else '' }}</td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap text-rose-700">{{ line.money_out|money if line.money_out else '' }}</td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap">{{ line.balance|money }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="5" class="py-4 px-2 text-center italic text-slate-400">No payments or expenses in this period.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                    <tfoot>
+                        <tr class="border-t-2 border-slate-300 font-bold">
+                            <td class="py-2 px-2"></td>
+                            <td class="py-2 px-2">Totals / closing balance</td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap text-emerald-700">{{ statement.total_in|money }}</td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap text-rose-700">{{ statement.total_out|money }}</td>
+                            <td class="py-2 px-2 text-right whitespace-nowrap">{{ statement.closing|money }}</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+            <p class="text-xs text-slate-400 mt-4">Money in = player payments logged on the Finances page. Money out = expenses.
+                Printed {{ printed_on }}.</p>
         </div>
 
         {% elif active_tab == 'finances' %}
@@ -710,6 +780,63 @@ def save_lineup(match_id):
         db.session.add(MatchPlayer(match_id=m.id, player_id=player_id, free=player_id in free_ids))
     db.session.commit()
     return redirect(url_for('matches_page') + f'#match-{m.id}')
+
+def build_statement(date_from='', date_to=''):
+    """Kitty statement: opening balance, then payments in and expenses out by date, with a running balance.
+    With a 'from' date, everything before it is rolled into the balance brought forward."""
+    entries = []
+    for r in Receipt.query.all():
+        details = f"Payment - {r.player.name}" + (f" ({r.note})" if r.note else "")
+        entries.append({'date': r.date, 'order': 0, 'id': r.id, 'details': details, 'money_in': r.amount, 'money_out': 0.0})
+    for e in Expense.query.all():
+        entries.append({'date': e.date, 'order': 1, 'id': e.id, 'details': e.description, 'money_in': 0.0, 'money_out': e.amount})
+    entries.sort(key=lambda x: (x['date'], x['order'], x['id']))
+
+    opening = float(get_setting('opening_balance', '0.0'))
+    lines = []
+    for x in entries:
+        if date_from and x['date'] < date_from:
+            opening += x['money_in'] - x['money_out']    # before the period: into balance brought forward
+        elif not date_to or x['date'] <= date_to:
+            lines.append(x)
+
+    balance = round(opening, 2)
+    for x in lines:
+        balance = round(balance + x['money_in'] - x['money_out'], 2)
+        x['balance'] = balance
+    return {
+        'opening': round(opening, 2),
+        'lines': lines,
+        'total_in': round(sum(x['money_in'] for x in lines), 2),
+        'total_out': round(sum(x['money_out'] for x in lines), 2),
+        'closing': balance,
+    }
+
+@app.template_filter('money')
+def money_filter(value):
+    value = value or 0.0
+    return f"-£{abs(value):,.2f}" if value < 0 else f"£{value:,.2f}"
+
+@app.template_filter('uk_date')
+def uk_date_filter(value):
+    try:
+        return datetime.strptime(value, '%Y-%m-%d').strftime('%d %b %Y')
+    except (TypeError, ValueError):
+        return value or ''
+
+def clean_date(value):
+    try:
+        return datetime.strptime(value or '', '%Y-%m-%d').strftime('%Y-%m-%d')
+    except ValueError:
+        return ''
+
+@app.route('/statement')
+def statement_page():
+    date_from = clean_date(request.args.get('from'))
+    date_to = clean_date(request.args.get('to'))
+    return render_template_string(TEMPLATE, active_tab='statement', statement=build_statement(date_from, date_to),
+                                  date_from=date_from, date_to=date_to,
+                                  printed_on=datetime.now().strftime('%d %b %Y %H:%M'))
 
 @app.route('/finances')
 def finances_page():
