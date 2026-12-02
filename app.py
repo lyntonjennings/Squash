@@ -1,5 +1,7 @@
 from flask import Flask, render_template_string, request, redirect, url_for, session
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from datetime import datetime
 
 # The secret key and admin PIN live in squash_private.py on the server.
@@ -26,13 +28,16 @@ class Match(db.Model):
     date = db.Column(db.String(50), nullable=False)
     opponent = db.Column(db.String(100), nullable=False)
     venue = db.Column(db.String(20), nullable=False)
+    # The fee each player is charged for this match (each match keeps its own fee)
+    fee = db.Column(db.Float, nullable=False, default=10.0)
     lineup = db.relationship('MatchPlayer', backref='match', cascade='all, delete-orphan')
 
 class MatchPlayer(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     match_id = db.Column(db.Integer, db.ForeignKey('match.id'), nullable=False)
     player_id = db.Column(db.Integer, db.ForeignKey('player.id'), nullable=False)
-    paid = db.Column(db.Boolean, default=False)
+    # (The old 'paid' column is still in the database but no longer used:
+    #  payments come only from the Receipts on the Finances page.)
     player = db.relationship('Player')
 
 class Expense(db.Model):
@@ -53,11 +58,52 @@ class Setting(db.Model):
     key = db.Column(db.String(50), primary_key=True)
     value = db.Column(db.String(200), nullable=False)
 
+def add_column_if_missing(table, column, definition):
+    """Add a new column to an existing table (the database keeps all its data)."""
+    columns = [row[1] for row in db.session.execute(text(f'PRAGMA table_info("{table}")'))]
+    if column in columns:
+        return
+    try:
+        db.session.execute(text(f'ALTER TABLE "{table}" ADD COLUMN {definition}'))
+        db.session.commit()
+    except OperationalError:
+        # Another gunicorn worker added it at the same moment - that's fine
+        db.session.rollback()
+
+def get_setting(key, default):
+    s = db.session.get(Setting, key)
+    return s.value if s else default
+
+def save_setting(key, value):
+    s = db.session.get(Setting, key)
+    if s:
+        s.value = value
+    else:
+        db.session.add(Setting(key=key, value=value))
+    db.session.commit()
+
+def current_match_fee():
+    return parse_money(get_setting('match_fee', '10.0')) or 0.0
+
+def parse_money(value):
+    """Turn a typed amount into a number, or None if it isn't a sensible amount."""
+    try:
+        amount = round(float(value), 2)
+    except (TypeError, ValueError):
+        return None
+    return amount if amount >= 0 else None
+
 with app.app_context():
     db.create_all()
-    if not Setting.query.filter_by(key='opening_balance').first():
-        db.session.add(Setting(key='opening_balance', value='0.0'))
-        db.session.commit()
+    # Database additions (safe to run every start-up)
+    add_column_if_missing('match', 'fee', 'fee FLOAT NOT NULL DEFAULT 10.0')
+    for key, default in (('opening_balance', '0.0'), ('match_fee', '10.0')):
+        if not db.session.get(Setting, key):
+            try:
+                db.session.add(Setting(key=key, value=default))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
 
 # --- HTML TEMPLATE ---
 TEMPLATE = """
@@ -124,12 +170,15 @@ TEMPLATE = """
             <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                 <h3 class="text-sm font-semibold text-slate-500 uppercase">Actual Bank Kitty</h3>
                 <p class="text-3xl font-bold text-emerald-600 mt-2">£{{ "%.2f"|format(total_kitty) }}</p>
-                <p class="text-xs text-slate-400 mt-1">Opening balance + payments/receipts - expenses</p>
+                <p class="text-xs text-slate-400 mt-1">Opening balance + player payments - expenses</p>
             </div>
             <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                 <h3 class="text-sm font-semibold text-slate-500 uppercase">Outstanding Match Fees</h3>
                 <p class="text-3xl font-bold text-amber-600 mt-2">£{{ "%.2f"|format(outstanding_fees) }}</p>
-                <p class="text-xs text-slate-400 mt-1">Total unpaid player balances</p>
+                <p class="text-xs text-slate-400 mt-1">Total owed by players who are behind</p>
+                {% if total_credit > 0 %}
+                <p class="text-xs text-emerald-600 font-semibold mt-1">Players in credit: £{{ "%.2f"|format(total_credit) }}</p>
+                {% endif %}
             </div>
             <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                 <h3 class="text-sm font-semibold text-slate-500 uppercase">Matches Played</h3>
@@ -146,9 +195,9 @@ TEMPLATE = """
                         <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
                             <th class="py-3 px-4">Player Name</th>
                             <th class="py-3 px-4">Matches Played</th>
-                            <th class="py-3 px-4">Total Owed</th>
-                            <th class="py-3 px-4">Paid (Match/Receipts)</th>
-                            <th class="py-3 px-4">Outstanding</th>
+                            <th class="py-3 px-4">Fees Charged</th>
+                            <th class="py-3 px-4">Paid</th>
+                            <th class="py-3 px-4">Balance</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 text-sm">
@@ -158,7 +207,15 @@ TEMPLATE = """
                             <td class="py-3 px-4">{{ stat.matches_played }}</td>
                             <td class="py-3 px-4">£{{ "%.2f"|format(stat.total_owed) }}</td>
                             <td class="py-3 px-4 text-emerald-600">£{{ "%.2f"|format(stat.total_paid) }}</td>
-                            <td class="py-3 px-4 font-semibold {% if stat.outstanding > 0 %}text-amber-600{% else %}text-slate-400{% endif %}">£{{ "%.2f"|format(stat.outstanding) }}</td>
+                            <td class="py-3 px-4 font-semibold whitespace-nowrap">
+                                {% if stat.outstanding > 0 %}
+                                    <span class="text-amber-600">£{{ "%.2f"|format(stat.outstanding) }} owed</span>
+                                {% elif stat.credit > 0 %}
+                                    <span class="text-emerald-600">£{{ "%.2f"|format(stat.credit) }} credit</span>
+                                {% else %}
+                                    <span class="text-slate-400">Settled</span>
+                                {% endif %}
+                            </td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -266,6 +323,11 @@ TEMPLATE = """
                             <option value="Away">Away</option>
                         </select>
                     </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Fee per player (£)</label>
+                        <input type="number" step="0.01" min="0" name="fee" value="{{ '%.2f'|format(match_fee) }}" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <p class="text-xs text-slate-400 mt-1">Filled in from the current match fee (set on the Finances page).</p>
+                    </div>
                     <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Create Match</button>
                 </form>
             </div>
@@ -274,21 +336,44 @@ TEMPLATE = """
                 <div class="space-y-6">
                     {% for m in matches %}
                     <div class="border border-slate-200 rounded-lg p-4">
-                        <div class="flex justify-between items-center mb-3">
+                        <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
                             <div>
                                 <span class="font-bold text-slate-800">{{ m.date }} vs {{ m.opponent }}</span>
                                 <span class="ml-2 px-2 py-0.5 text-xs rounded bg-slate-100 font-medium">{{ m.venue }}</span>
+                                <span class="ml-1 px-2 py-0.5 text-xs rounded bg-emerald-50 text-emerald-700 font-medium">£{{ "%.2f"|format(m.fee) }} each</span>
                             </div>
-                            <a href="/matches/delete/{{ m.id }}" onclick="requirePin(event)" class="text-xs text-rose-500 hover:underline">Delete Match</a>
+                            <a href="/matches/delete/{{ m.id }}" onclick="if (!confirm('Delete this match and its lineup?')) { event.preventDefault(); return; } requirePin(event)" class="text-xs text-rose-500 hover:underline">Delete Match</a>
                         </div>
+                        <details class="mb-3">
+                            <summary class="text-xs text-slate-600 hover:text-emerald-600 font-medium cursor-pointer">Edit match details</summary>
+                            <form method="POST" action="/matches/edit/{{ m.id }}" onsubmit="requirePin(event)" class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                                <div>
+                                    <label class="block text-xs text-slate-500 mb-1">Date</label>
+                                    <input type="date" name="date" value="{{ m.date }}" required class="w-full text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                                </div>
+                                <div>
+                                    <label class="block text-xs text-slate-500 mb-1">Opponent</label>
+                                    <input type="text" name="opponent" value="{{ m.opponent }}" required class="w-full text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                                </div>
+                                <div>
+                                    <label class="block text-xs text-slate-500 mb-1">Venue</label>
+                                    <select name="venue" class="w-full text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                                        <option value="Home" {% if m.venue == 'Home' %}selected{% endif %}>Home</option>
+                                        <option value="Away" {% if m.venue == 'Away' %}selected{% endif %}>Away</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs text-slate-500 mb-1">Fee (£)</label>
+                                    <input type="number" step="0.01" min="0" name="fee" value="{{ '%.2f'|format(m.fee) }}" required class="w-full text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                                </div>
+                                <button type="submit" class="col-span-2 sm:col-span-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg">Save changes</button>
+                            </form>
+                        </details>
                         <div class="mb-3 text-xs text-slate-500">
-                            Players played (£10 each): 
+                            Players played:
                             {% for mp in m.lineup %}
-                                <span class="inline-flex items-center gap-1 bg-slate-100 px-2 py-1 rounded ml-1">
-                                    {{ mp.player.name }} 
-                                    <a href="/matches/toggle_paid/{{ mp.id }}" onclick="requirePin(event)" class="font-bold {% if mp.paid %}text-emerald-600{% else %}text-amber-600{% endif %}">
-                                        ({{ 'Paid' if mp.paid else 'Unpaid' }})
-                                    </a>
+                                <span class="inline-flex items-center gap-1 bg-slate-100 px-2 py-1 rounded ml-1 mb-1">
+                                    {{ mp.player.name }}
                                     <a href="/matches/remove_player/{{ mp.id }}" onclick="requirePin(event)" class="text-rose-400 hover:text-rose-600 ml-1">×</a>
                                 </span>
                             {% else %}
@@ -322,6 +407,16 @@ TEMPLATE = """
                         <input type="number" step="0.01" name="opening_balance" value="{{ opening_balance }}" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
                     </div>
                     <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Update Opening Balance</button>
+                </form>
+
+                <h2 class="text-xl font-bold mt-8 mb-4">Match Fee</h2>
+                <form method="POST" action="/finances/fee" onsubmit="requirePin(event)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Fee per player for new matches (£)</label>
+                        <input type="number" step="0.01" min="0" name="match_fee" value="{{ '%.2f'|format(match_fee) }}" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                        <p class="text-xs text-slate-400 mt-1">Matches already set up keep their own fee. To change one, use "Edit match details" on the Matches page.</p>
+                    </div>
+                    <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Update Match Fee</button>
                 </form>
             </div>
 
@@ -438,35 +533,35 @@ def get_player_stats():
         match_entries = MatchPlayer.query.filter_by(player_id=p.id).all()
         played = len(match_entries)
         match_ids_played = [me.match_id for me in match_entries]
-        total_owed = played * 10.0
-        
-        paid_from_matches = sum(10.0 for me in match_entries if me.paid)
-        paid_from_receipts = db.session.query(db.func.sum(Receipt.amount)).filter_by(player_id=p.id).scalar() or 0.0
-        total_paid = paid_from_matches + paid_from_receipts
-        
-        outstanding = max(0.0, total_owed - total_paid)
+        # Each match charges its own fee
+        total_owed = round(sum(me.match.fee for me in match_entries), 2)
+
+        # Payments come only from the Receipts logged on the Finances page
+        total_paid = round(db.session.query(db.func.sum(Receipt.amount)).filter_by(player_id=p.id).scalar() or 0.0, 2)
+
+        balance = round(total_owed - total_paid, 2)   # above 0 = owes, below 0 = in credit
         player_stats.append({
             'player': p,
             'matches_played': played,
             'match_ids_played': match_ids_played,
             'total_owed': total_owed,
             'total_paid': total_paid,
-            'outstanding': outstanding
+            'outstanding': max(0.0, balance),
+            'credit': max(0.0, -balance),
         })
     return player_stats
 
 def get_financial_summary(player_stats):
-    opening_setting = Setting.query.filter_by(key='opening_balance').first()
-    opening_balance = float(opening_setting.value) if opening_setting else 0.0
+    opening_balance = float(get_setting('opening_balance', '0.0'))
 
-    total_fees_paid_matches = db.session.query(db.func.sum(db.case((MatchPlayer.paid == True, 10.0), else_=0.0))).scalar() or 0.0
     total_receipts = db.session.query(db.func.sum(Receipt.amount)).scalar() or 0.0
     total_expenses = db.session.query(db.func.sum(Expense.amount)).scalar() or 0.0
-    
-    total_kitty = opening_balance + total_fees_paid_matches + total_receipts - total_expenses
+
+    total_kitty = opening_balance + total_receipts - total_expenses
     outstanding_fees = sum(stat['outstanding'] for stat in player_stats)
-    
-    return opening_balance, total_kitty, outstanding_fees
+    total_credit = sum(stat['credit'] for stat in player_stats)
+
+    return opening_balance, total_kitty, outstanding_fees, total_credit
 
 @app.route('/login', methods=['POST'])
 def login():
@@ -483,11 +578,11 @@ def logout():
 @app.route('/')
 def index():
     player_stats = get_player_stats()
-    _, total_kitty, outstanding_fees = get_financial_summary(player_stats)
+    _, total_kitty, outstanding_fees, total_credit = get_financial_summary(player_stats)
     total_matches = Match.query.count()
     matches_played_count = Match.query.filter(Match.lineup.any()).count()
 
-    return render_template_string(TEMPLATE, active_tab='dashboard', total_kitty=total_kitty, outstanding_fees=outstanding_fees, total_matches=total_matches, matches_played_count=matches_played_count, player_stats=player_stats)
+    return render_template_string(TEMPLATE, active_tab='dashboard', total_kitty=total_kitty, outstanding_fees=outstanding_fees, total_credit=total_credit, total_matches=total_matches, matches_played_count=matches_played_count, player_stats=player_stats)
 
 @app.route('/grid')
 def grid_view():
@@ -523,7 +618,7 @@ def toggle_player(player_id):
 def matches_page():
     players = Player.query.order_by(Player.name.asc()).all()
     matches = Match.query.order_by(Match.date.desc()).all()
-    return render_template_string(TEMPLATE, active_tab='matches', players=players, matches=matches)
+    return render_template_string(TEMPLATE, active_tab='matches', players=players, matches=matches, match_fee=current_match_fee())
 
 @app.route('/matches/add', methods=['POST'])
 def add_match():
@@ -532,9 +627,32 @@ def add_match():
     date = request.form.get('date')
     opponent = request.form.get('opponent')
     venue = request.form.get('venue')
+    fee = parse_money(request.form.get('fee'))
+    if fee is None:
+        fee = current_match_fee()
     if date and opponent:
-        db.session.add(Match(date=date, opponent=opponent, venue=venue))
+        db.session.add(Match(date=date, opponent=opponent, venue=venue, fee=fee))
         db.session.commit()
+    return redirect(url_for('matches_page'))
+
+@app.route('/matches/edit/<int:match_id>', methods=['POST'])
+def edit_match(match_id):
+    if not session.get('admin'):
+        return redirect(url_for('matches_page'))
+    m = Match.query.get_or_404(match_id)
+    date = request.form.get('date')
+    opponent = (request.form.get('opponent') or '').strip()
+    venue = request.form.get('venue')
+    fee = parse_money(request.form.get('fee'))
+    if date:
+        m.date = date
+    if opponent:
+        m.opponent = opponent
+    if venue in ('Home', 'Away'):
+        m.venue = venue
+    if fee is not None:
+        m.fee = fee
+    db.session.commit()
     return redirect(url_for('matches_page'))
 
 @app.route('/matches/delete/<int:match_id>')
@@ -554,7 +672,7 @@ def assign_player(match_id):
     if player_id:
         existing = MatchPlayer.query.filter_by(match_id=match_id, player_id=player_id).first()
         if not existing:
-            db.session.add(MatchPlayer(match_id=match_id, player_id=player_id, paid=False))
+            db.session.add(MatchPlayer(match_id=match_id, player_id=player_id))
             db.session.commit()
     return redirect(url_for('matches_page'))
 
@@ -567,15 +685,6 @@ def remove_player(mp_id):
     db.session.commit()
     return redirect(url_for('matches_page'))
 
-@app.route('/matches/toggle_paid/<int:mp_id>')
-def toggle_paid(mp_id):
-    if not session.get('admin'):
-        return redirect(url_for('matches_page'))
-    mp = MatchPlayer.query.get_or_404(mp_id)
-    mp.paid = not mp.paid
-    db.session.commit()
-    return redirect(url_for('matches_page'))
-
 @app.route('/finances')
 def finances_page():
     opening_setting = Setting.query.filter_by(key='opening_balance').first()
@@ -583,7 +692,7 @@ def finances_page():
     expenses = Expense.query.order_by(Expense.date.desc()).all()
     receipts = Receipt.query.order_by(Receipt.date.desc()).all()
     players = Player.query.order_by(Player.name.asc()).all()
-    return render_template_string(TEMPLATE, active_tab='finances', opening_balance=opening_balance, expenses=expenses, receipts=receipts, players=players)
+    return render_template_string(TEMPLATE, active_tab='finances', opening_balance=opening_balance, match_fee=current_match_fee(), expenses=expenses, receipts=receipts, players=players)
 
 @app.route('/finances/opening', methods=['POST'])
 def update_opening():
@@ -597,6 +706,15 @@ def update_opening():
         else:
             db.session.add(Setting(key='opening_balance', value=val))
         db.session.commit()
+    return redirect(url_for('finances_page'))
+
+@app.route('/finances/fee', methods=['POST'])
+def update_match_fee():
+    if not session.get('admin'):
+        return redirect(url_for('finances_page'))
+    fee = parse_money(request.form.get('match_fee'))
+    if fee is not None:
+        save_setting('match_fee', str(fee))
     return redirect(url_for('finances_page'))
 
 @app.route('/receipts/add', methods=['POST'])
