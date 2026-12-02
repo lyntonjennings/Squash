@@ -1,0 +1,111 @@
+#!/bin/bash
+# sq-update - bring the latest Squash code from GitHub onto this server and restart it.
+#
+#   sq-update           pull the changes, install any new add-ons, restart, and check it is running
+#   sq-update --check   only show what is waiting on GitHub (changes nothing)
+#
+# Safe by design: it never touches the database (instance/squash.db), backups or secret key files
+# (they are not on GitHub), and it refuses to restart if the new code has a typing error.
+
+APP_DIR="${SQ_APP_DIR:-$HOME/squash_app}"
+SERVICES="squash"
+BRANCH="main"
+
+main() {
+    cd "$APP_DIR" || { echo "Cannot find $APP_DIR"; return 1; }
+    if ! git rev-parse --git-dir >/dev/null 2>&1; then
+        echo "$APP_DIR is not connected to GitHub yet."; return 1
+    fi
+    if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+        echo "$APP_DIR has no code history yet - the first-time setup is not finished."; return 1
+    fi
+    PY="$APP_DIR/venv/bin/python"
+    [ -x "$PY" ] || PY="$(command -v python3)"
+
+    if [ "$1" = "--check" ]; then
+        git fetch --quiet origin "$BRANCH" || { echo "Could not reach GitHub."; return 1; }
+        local n; n=$(git rev-list --count HEAD..origin/$BRANCH)
+        if [ "$n" = "0" ]; then echo "Up to date. Nothing waiting on GitHub."; return 0; fi
+        echo "$n change(s) waiting on GitHub:"; echo
+        git --no-pager log --format='  %h  %ad  %s' --date=format:'%d %b %H:%M' HEAD..origin/$BRANCH
+        echo; git --no-pager diff --stat HEAD origin/$BRANCH
+        return 0
+    fi
+
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo "STOP: files on this server were edited by hand, so I will not overwrite them:"
+        git status --short --untracked-files=no
+        echo "Tell Claude about this before going on."
+        return 1
+    fi
+
+    local before reqs_before
+    before=$(git rev-parse HEAD)
+    reqs_before=$(git rev-parse HEAD:requirements.txt 2>/dev/null || echo none)
+
+    echo "Getting the latest code from GitHub..."
+    git pull --ff-only --quiet origin "$BRANCH" || { echo "STOP: the pull did not work (see message above). Nothing was changed."; return 1; }
+    local after; after=$(git rev-parse HEAD)
+
+    if [ "$before" = "$after" ]; then
+        echo "Already up to date. Nothing to do."
+        return 0
+    fi
+
+    echo; echo "What changed:"
+    git --no-pager log --format='  %h  %ad  %s' --date=format:'%d %b %H:%M' "$before..$after"
+    echo; git --no-pager diff --stat "$before" "$after"
+
+    local reqs_after; reqs_after=$(git rev-parse HEAD:requirements.txt 2>/dev/null || echo none)
+    if [ "$reqs_before" != "$reqs_after" ] && [ "$reqs_after" != "none" ]; then
+        echo; echo "Installing new add-ons..."
+        if [ -x "$APP_DIR/venv/bin/pip" ]; then
+            "$APP_DIR/venv/bin/pip" install --quiet -r requirements.txt || { git reset --hard --quiet "$before"; echo "STOP: add-on install failed. I put the old code back and did NOT restart."; return 1; }
+        else
+            echo "No venv found, skipping add-ons."
+        fi
+    fi
+
+    echo; echo "Checking the new code for typing errors..."
+    local f bad=0
+    for f in $(git diff --name-only --diff-filter=AM "$before" "$after" | grep '\.py$'); do
+        "$PY" -m py_compile "$f" 2>/tmp/sq_compile_err || { echo "  ERROR in $f:"; sed 's/^/    /' /tmp/sq_compile_err; bad=1; }
+    done
+    if [ "$bad" = "1" ]; then
+        git reset --hard --quiet "$before"
+        echo; echo "STOP: the new code has a typing error, so I put the old code back and did NOT restart."
+        echo "The running site is unaffected. Tell Claude what is shown above."
+        return 1
+    fi
+
+    echo "Restarting..."
+    local s
+    for s in $SERVICES; do
+        if systemctl cat "$s" >/dev/null 2>&1; then
+            sudo systemctl restart "$s" || echo "  could not restart $s"
+        fi
+    done
+    sleep 3
+    local ok=1
+    for s in $SERVICES; do
+        if systemctl cat "$s" >/dev/null 2>&1; then
+            if systemctl is-active --quiet "$s"; then
+                echo "  $s: running"
+            else
+                echo "  $s: NOT RUNNING"; ok=0
+                sudo journalctl -u "$s" -n 15 --no-pager 2>/dev/null | sed 's/^/    /'
+            fi
+        fi
+    done
+    echo
+    if [ "$ok" = "1" ]; then
+        echo "Done. Squash is now on version $(git rev-parse --short HEAD)."
+        return 0
+    fi
+    echo "Something did not start. To put the old code back, run:"
+    echo "  cd $APP_DIR && git reset --hard $before && sudo systemctl restart squash"
+    return 1
+}
+
+main "$@"
+exit $?

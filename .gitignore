@@ -1,0 +1,21 @@
+# Never put these on GitHub
+squash_private.py
+*_private.py
+secret_key.txt
+*.pem
+
+# The database and backups stay on the server only
+instance/
+*.db
+*.db-journal
+*.sqlite
+*.bak
+backups/
+
+# Python leftovers
+venv/
+__pycache__/
+*.pyc
+
+# Logs
+*.log

@@ -1,0 +1,647 @@
+from flask import Flask, render_template_string, request, redirect, url_for, session
+from flask_sqlalchemy import SQLAlchemy
+from datetime import datetime
+
+# The secret key and admin PIN live in squash_private.py on the server.
+# That file is never put on GitHub (see .gitignore).
+try:
+    from squash_private import SECRET_KEY, ADMIN_PIN
+except ImportError:
+    raise SystemExit("squash_private.py is missing - it must hold SECRET_KEY and ADMIN_PIN")
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = SECRET_KEY
+# The database is instance/squash.db (Flask puts it in the instance folder)
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///squash.db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+db = SQLAlchemy(app)
+
+class Player(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    active = db.Column(db.Boolean, default=True)
+
+class Match(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    date = db.Column(db.String(50), nullable=False)
+    opponent = db.Column(db.String(100), nullable=False)
+    venue = db.Column(db.String(20), nullable=False)
+    lineup = db.relationship('MatchPlayer', backref='match', cascade='all, delete-orphan')
+
+class MatchPlayer(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.Integer, db.ForeignKey('match.id'), nullable=False)
+    player_id = db.Column(db.Integer, db.ForeignKey('player.id'), nullable=False)
+    paid = db.Column(db.Boolean, default=False)
+    player = db.relationship('Player')
+
+class Expense(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    date = db.Column(db.String(50), nullable=False)
+    description = db.Column(db.String(200), nullable=False)
+    amount = db.Column(db.Float, nullable=False)
+
+class Receipt(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    date = db.Column(db.String(50), nullable=False)
+    player_id = db.Column(db.Integer, db.ForeignKey('player.id'), nullable=False)
+    amount = db.Column(db.Float, nullable=False)
+    note = db.Column(db.String(200), nullable=True)
+    player = db.relationship('Player')
+
+class Setting(db.Model):
+    key = db.Column(db.String(50), primary_key=True)
+    value = db.Column(db.String(200), nullable=False)
+
+with app.app_context():
+    db.create_all()
+    if not Setting.query.filter_by(key='opening_balance').first():
+        db.session.add(Setting(key='opening_balance', value='0.0'))
+        db.session.commit()
+
+# --- HTML TEMPLATE ---
+TEMPLATE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Deer Park 2 - Squash Team Manager</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-p-6">
+    <div class="max-w-7xl mx-auto p-4 sm:p-6">
+        <header class="mb-8 flex flex-col md:flex-row justify-between items-center bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+            <div>
+                <h1 class="text-3xl font-extrabold text-emerald-700">Deer Park 2 - Squash Team Manager</h1>
+                <p class="text-slate-500 text-sm mt-1">Match tracking, player fees & team kitty balance</p>
+            </div>
+            <div class="mt-4 md:mt-0 flex flex-wrap items-center gap-2">
+                <a href="/" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Dashboard</a>
+                <a href="/grid" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Grid View</a>
+                <a href="/players" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Players</a>
+                <a href="/matches" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Matches</a>
+                <a href="/finances" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Finances</a>
+                
+                {% if session.get('admin') %}
+                    <span class="ml-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">Unlocked (Admin)</span>
+                    <a href="/logout" class="px-3 py-1 bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-medium rounded-lg">Lock</a>
+                {% else %}
+                    <button onclick="openPinModal()" class="ml-2 px-3 py-1 bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs font-semibold rounded-lg">Enter PIN</button>
+                {% endif %}
+            </div>
+        </header>
+
+        <!-- PIN MODAL -->
+        <div id="pinModal" class="fixed inset-0 bg-black/50 hidden flex items-center justify-center z-50">
+            <div class="bg-white p-6 rounded-xl shadow-xl w-full max-w-sm">
+                <h3 class="text-lg font-bold mb-2">Enter Admin PIN</h3>
+                <p class="text-xs text-slate-500 mb-4">Enter the 5-digit PIN to enable editing and management features.</p>
+                <form method="POST" action="/login">
+                    <input type="password" name="pin" placeholder="Enter PIN" required class="w-full px-3 py-2 border border-slate-300 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-center tracking-widest text-lg">
+                    <div class="flex gap-2">
+                        <button type="button" onclick="closePinModal()" class="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-lg">Cancel</button>
+                        <button type="submit" class="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg">Unlock</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <script>
+            function openPinModal() { document.getElementById('pinModal').classList.remove('hidden'); }
+            function closePinModal() { document.getElementById('pinModal').classList.add('hidden'); }
+            function requirePin(event) {
+                {% if not session.get('admin') %}
+                    event.preventDefault();
+                    openPinModal();
+                {% endif %}
+            }
+        </script>
+
+        {% if active_tab == 'dashboard' %}
+        <!-- DASHBOARD -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <h3 class="text-sm font-semibold text-slate-500 uppercase">Actual Bank Kitty</h3>
+                <p class="text-3xl font-bold text-emerald-600 mt-2">£{{ "%.2f"|format(total_kitty) }}</p>
+                <p class="text-xs text-slate-400 mt-1">Opening balance + payments/receipts - expenses</p>
+            </div>
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <h3 class="text-sm font-semibold text-slate-500 uppercase">Outstanding Match Fees</h3>
+                <p class="text-3xl font-bold text-amber-600 mt-2">£{{ "%.2f"|format(outstanding_fees) }}</p>
+                <p class="text-xs text-slate-400 mt-1">Total unpaid player balances</p>
+            </div>
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <h3 class="text-sm font-semibold text-slate-500 uppercase">Matches Played</h3>
+                <p class="text-3xl font-bold text-slate-700 mt-2">{{ matches_played_count }} <span class="text-lg font-normal text-slate-400">of {{ total_matches }}</span></p>
+                <p class="text-xs text-slate-400 mt-1">Matches with lineups recorded</p>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <h2 class="text-xl font-bold mb-4">Player Payment Overview (Alphabetical)</h2>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
+                            <th class="py-3 px-4">Player Name</th>
+                            <th class="py-3 px-4">Matches Played</th>
+                            <th class="py-3 px-4">Total Owed</th>
+                            <th class="py-3 px-4">Paid (Match/Receipts)</th>
+                            <th class="py-3 px-4">Outstanding</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 text-sm">
+                        {% for stat in player_stats %}
+                        <tr>
+                            <td class="py-3 px-4 font-medium">{{ stat.player.name }}</td>
+                            <td class="py-3 px-4">{{ stat.matches_played }}</td>
+                            <td class="py-3 px-4">£{{ "%.2f"|format(stat.total_owed) }}</td>
+                            <td class="py-3 px-4 text-emerald-600">£{{ "%.2f"|format(stat.total_paid) }}</td>
+                            <td class="py-3 px-4 font-semibold {% if stat.outstanding > 0 %}text-amber-600{% else %}text-slate-400{% endif %}">£{{ "%.2f"|format(stat.outstanding) }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        {% elif active_tab == 'grid' %}
+        <!-- GRID VIEW MATRIX -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <h2 class="text-xl font-bold mb-2">Match Attendance Matrix</h2>
+            <p class="text-xs text-slate-400 mb-6">Tick marks (✓) indicate players who participated in each round.</p>
+            <div class="overflow-x-auto">
+                <table class="w-auto text-left border-collapse border border-slate-200 text-sm">
+                    <thead>
+                        <tr class="bg-slate-50 border-b border-slate-200">
+                            <th class="py-3 px-4 border-r border-slate-200 font-bold text-red-600 min-w-[180px]">Name</th>
+                            {% for m in matches %}
+                            <th class="py-3 px-3 border-r border-slate-200 text-center text-xs font-semibold text-red-600 whitespace-nowrap">{{ m.date }}<br><span class="text-slate-400 font-normal">vs {{ m.opponent }}</span></th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for stat in player_stats %}
+                        <tr class="hover:bg-slate-50/50">
+                            <td class="py-3 px-4 border-r border-slate-200 font-medium text-slate-800">{{ stat.player.name }}</td>
+                            {% for m in matches %}
+                            <td class="py-3 px-3 border-r border-slate-200 text-center font-bold text-emerald-600">
+                                {% if m.id in stat.match_ids_played %}
+                                    ✓
+                                {% else %}
+                                    <span class="text-slate-200">-</span>
+                                {% endif %}
+                            </td>
+                            {% endfor %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        {% elif active_tab == 'players' %}
+        <!-- PLAYERS MANAGEMENT -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 h-fit">
+                <h2 class="text-xl font-bold mb-4">Add New Player</h2>
+                <form method="POST" action="/players/add" onsubmit="requirePin(event)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Player Name</label>
+                        <input type="text" name="name" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Add Player</button>
+                </form>
+            </div>
+            <div class="md:col-span-2 bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <h2 class="text-xl font-bold mb-4">Squad List (Alphabetical)</h2>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse">
+                        <thead>
+                            <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
+                                <th class="py-3 px-4">Name</th>
+                                <th class="py-3 px-4">Status</th>
+                                <th class="py-3 px-4 text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100 text-sm">
+                            {% for player in players %}
+                            <tr>
+                                <td class="py-3 px-4 font-medium">{{ player.name }}</td>
+                                <td class="py-3 px-4">
+                                    <span class="px-2 py-1 text-xs rounded-full {% if player.active %}bg-emerald-100 text-emerald-700{% else %}bg-slate-100 text-slate-500{% endif %}">
+                                        {{ 'Active' if player.active else 'Inactive' }}
+                                    </span>
+                                </td>
+                                <td class="py-3 px-4 text-right">
+                                    <a href="/players/toggle/{{ player.id }}" onclick="requirePin(event)" class="text-xs text-slate-600 hover:text-emerald-600 font-medium">Toggle Status</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        {% elif active_tab == 'matches' %}
+        <!-- MATCHES MANAGEMENT -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 h-fit">
+                <h2 class="text-xl font-bold mb-4">Schedule Match</h2>
+                <form method="POST" action="/matches/add" onsubmit="requirePin(event)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Date</label>
+                        <input type="date" name="date" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Opponent</label>
+                        <input type="text" name="opponent" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Venue</label>
+                        <select name="venue" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                            <option value="Home">Home</option>
+                            <option value="Away">Away</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Create Match</button>
+                </form>
+            </div>
+            <div class="md:col-span-2 bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <h2 class="text-xl font-bold mb-4">Matches & Lineups</h2>
+                <div class="space-y-6">
+                    {% for m in matches %}
+                    <div class="border border-slate-200 rounded-lg p-4">
+                        <div class="flex justify-between items-center mb-3">
+                            <div>
+                                <span class="font-bold text-slate-800">{{ m.date }} vs {{ m.opponent }}</span>
+                                <span class="ml-2 px-2 py-0.5 text-xs rounded bg-slate-100 font-medium">{{ m.venue }}</span>
+                            </div>
+                            <a href="/matches/delete/{{ m.id }}" onclick="requirePin(event)" class="text-xs text-rose-500 hover:underline">Delete Match</a>
+                        </div>
+                        <div class="mb-3 text-xs text-slate-500">
+                            Players played (£10 each): 
+                            {% for mp in m.lineup %}
+                                <span class="inline-flex items-center gap-1 bg-slate-100 px-2 py-1 rounded ml-1">
+                                    {{ mp.player.name }} 
+                                    <a href="/matches/toggle_paid/{{ mp.id }}" onclick="requirePin(event)" class="font-bold {% if mp.paid %}text-emerald-600{% else %}text-amber-600{% endif %}">
+                                        ({{ 'Paid' if mp.paid else 'Unpaid' }})
+                                    </a>
+                                    <a href="/matches/remove_player/{{ mp.id }}" onclick="requirePin(event)" class="text-rose-400 hover:text-rose-600 ml-1">×</a>
+                                </span>
+                            {% else %}
+                                <span class="italic">No players assigned yet.</span>
+                            {% endfor %}
+                        </div>
+                        <form method="POST" action="/matches/assign/{{ m.id }}" onsubmit="requirePin(event)" class="flex gap-2">
+                            <select name="player_id" class="text-sm px-2 py-1 border border-slate-300 rounded-lg flex-1">
+                                {% for player in players %}
+                                    {% if player.active %}
+                                    <option value="{{ player.id }}">{{ player.name }}</option>
+                                    {% endif %}
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="px-3 py-1 bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium rounded-lg">Add Player</button>
+                        </form>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        {% elif active_tab == 'finances' %}
+        <!-- FINANCES MANAGEMENT -->
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 h-fit">
+                <h2 class="text-xl font-bold mb-4">Opening Balance</h2>
+                <form method="POST" action="/finances/opening" onsubmit="requirePin(event)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Kitty Opening Amount (£)</label>
+                        <input type="number" step="0.01" name="opening_balance" value="{{ opening_balance }}" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Update Opening Balance</button>
+                </form>
+            </div>
+
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 h-fit">
+                <h2 class="text-xl font-bold mb-4">Record Player Payment</h2>
+                <form method="POST" action="/receipts/add" onsubmit="requirePin(event)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Date</label>
+                        <input type="date" name="date" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Player</label>
+                        <select name="player_id" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                            {% for p in players %}
+                            <option value="{{ p.id }}">{{ p.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Amount (£)</label>
+                        <input type="number" step="0.01" name="amount" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Note (Optional)</label>
+                        <input type="text" name="note" placeholder="e.g., Match fees / Cash" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg">Log Receipt</button>
+                </form>
+            </div>
+
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 h-fit">
+                <h2 class="text-xl font-bold mb-4">Record Expense</h2>
+                <form method="POST" action="/expenses/add" onsubmit="requirePin(event)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Date</label>
+                        <input type="date" name="date" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Description</label>
+                        <input type="text" name="description" placeholder="e.g. Catering / Balls" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-600 mb-1">Amount (£)</label>
+                        <input type="number" step="0.01" name="amount" required class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+                    <button type="submit" class="w-full py-2 bg-rose-600 hover:bg-rose-700 text-white font-medium rounded-lg">Log Expense</button>
+                </form>
+            </div>
+
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 space-y-6">
+                <div>
+                    <h3 class="font-bold text-base mb-2">Receipts History</h3>
+                    <div class="overflow-x-auto max-h-48 overflow-y-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead>
+                                <tr class="border-b border-slate-200 text-slate-500 uppercase">
+                                    <th class="py-2 px-1">Date</th>
+                                    <th class="py-2 px-1">Player</th>
+                                    <th class="py-2 px-1">Amount</th>
+                                    <th class="py-2 px-1"></th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                {% for r in receipts %}
+                                <tr>
+                                    <td class="py-2 px-1">{{ r.date }}</td>
+                                    <td class="py-2 px-1 font-medium">{{ r.player.name }}</td>
+                                    <td class="py-2 px-1 text-emerald-600">£{{ "%.2f"|format(r.amount) }}</td>
+                                    <td class="py-2 px-1 text-right"><a href="/receipts/delete/{{ r.id }}" onclick="requirePin(event)" class="text-rose-400 hover:underline">Del</a></td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div>
+                    <h3 class="font-bold text-base mb-2">Expense History</h3>
+                    <div class="overflow-x-auto max-h-48 overflow-y-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead>
+                                <tr class="border-b border-slate-200 text-slate-500 uppercase">
+                                    <th class="py-2 px-1">Date</th>
+                                    <th class="py-2 px-1">Item</th>
+                                    <th class="py-2 px-1">Cost</th>
+                                    <th class="py-2 px-1"></th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                {% for exp in expenses %}
+                                <tr>
+                                    <td class="py-2 px-1">{{ exp.date }}</td>
+                                    <td class="py-2 px-1">{{ exp.description }}</td>
+                                    <td class="py-2 px-1 text-rose-600">£{{ "%.2f"|format(exp.amount) }}</td>
+                                    <td class="py-2 px-1 text-right"><a href="/expenses/delete/{{ exp.id }}" onclick="requirePin(event)" class="text-rose-400 hover:underline">Del</a></td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</body>
+</html>
+"""
+
+def get_player_stats():
+    players = Player.query.order_by(Player.name.asc()).all()
+    player_stats = []
+    for p in players:
+        match_entries = MatchPlayer.query.filter_by(player_id=p.id).all()
+        played = len(match_entries)
+        match_ids_played = [me.match_id for me in match_entries]
+        total_owed = played * 10.0
+        
+        paid_from_matches = sum(10.0 for me in match_entries if me.paid)
+        paid_from_receipts = db.session.query(db.func.sum(Receipt.amount)).filter_by(player_id=p.id).scalar() or 0.0
+        total_paid = paid_from_matches + paid_from_receipts
+        
+        outstanding = max(0.0, total_owed - total_paid)
+        player_stats.append({
+            'player': p,
+            'matches_played': played,
+            'match_ids_played': match_ids_played,
+            'total_owed': total_owed,
+            'total_paid': total_paid,
+            'outstanding': outstanding
+        })
+    return player_stats
+
+def get_financial_summary(player_stats):
+    opening_setting = Setting.query.filter_by(key='opening_balance').first()
+    opening_balance = float(opening_setting.value) if opening_setting else 0.0
+
+    total_fees_paid_matches = db.session.query(db.func.sum(db.case((MatchPlayer.paid == True, 10.0), else_=0.0))).scalar() or 0.0
+    total_receipts = db.session.query(db.func.sum(Receipt.amount)).scalar() or 0.0
+    total_expenses = db.session.query(db.func.sum(Expense.amount)).scalar() or 0.0
+    
+    total_kitty = opening_balance + total_fees_paid_matches + total_receipts - total_expenses
+    outstanding_fees = sum(stat['outstanding'] for stat in player_stats)
+    
+    return opening_balance, total_kitty, outstanding_fees
+
+@app.route('/login', methods=['POST'])
+def login():
+    pin = request.form.get('pin')
+    if pin == ADMIN_PIN:
+        session['admin'] = True
+    return redirect(request.referrer or url_for('index'))
+
+@app.route('/logout')
+def logout():
+    session.pop('admin', None)
+    return redirect(request.referrer or url_for('index'))
+
+@app.route('/')
+def index():
+    player_stats = get_player_stats()
+    _, total_kitty, outstanding_fees = get_financial_summary(player_stats)
+    total_matches = Match.query.count()
+    matches_played_count = Match.query.filter(Match.lineup.any()).count()
+
+    return render_template_string(TEMPLATE, active_tab='dashboard', total_kitty=total_kitty, outstanding_fees=outstanding_fees, total_matches=total_matches, matches_played_count=matches_played_count, player_stats=player_stats)
+
+@app.route('/grid')
+def grid_view():
+    matches = Match.query.order_by(Match.date.asc()).all()
+    player_stats = get_player_stats()
+    return render_template_string(TEMPLATE, active_tab='grid', matches=matches, player_stats=player_stats)
+
+@app.route('/players')
+def players_page():
+    players = Player.query.order_by(Player.name.asc()).all()
+    return render_template_string(TEMPLATE, active_tab='players', players=players)
+
+@app.route('/players/add', methods=['POST'])
+def add_player():
+    if not session.get('admin'):
+        return redirect(url_for('players_page'))
+    name = request.form.get('name')
+    if name:
+        db.session.add(Player(name=name))
+        db.session.commit()
+    return redirect(url_for('players_page'))
+
+@app.route('/players/toggle/<int:player_id>')
+def toggle_player(player_id):
+    if not session.get('admin'):
+        return redirect(url_for('players_page'))
+    p = Player.query.get_or_404(player_id)
+    p.active = not p.active
+    db.session.commit()
+    return redirect(url_for('players_page'))
+
+@app.route('/matches')
+def matches_page():
+    players = Player.query.order_by(Player.name.asc()).all()
+    matches = Match.query.order_by(Match.date.desc()).all()
+    return render_template_string(TEMPLATE, active_tab='matches', players=players, matches=matches)
+
+@app.route('/matches/add', methods=['POST'])
+def add_match():
+    if not session.get('admin'):
+        return redirect(url_for('matches_page'))
+    date = request.form.get('date')
+    opponent = request.form.get('opponent')
+    venue = request.form.get('venue')
+    if date and opponent:
+        db.session.add(Match(date=date, opponent=opponent, venue=venue))
+        db.session.commit()
+    return redirect(url_for('matches_page'))
+
+@app.route('/matches/delete/<int:match_id>')
+def delete_match(match_id):
+    if not session.get('admin'):
+        return redirect(url_for('matches_page'))
+    m = Match.query.get_or_404(match_id)
+    db.session.delete(m)
+    db.session.commit()
+    return redirect(url_for('matches_page'))
+
+@app.route('/matches/assign/<int:match_id>', methods=['POST'])
+def assign_player(match_id):
+    if not session.get('admin'):
+        return redirect(url_for('matches_page'))
+    player_id = request.form.get('player_id')
+    if player_id:
+        existing = MatchPlayer.query.filter_by(match_id=match_id, player_id=player_id).first()
+        if not existing:
+            db.session.add(MatchPlayer(match_id=match_id, player_id=player_id, paid=False))
+            db.session.commit()
+    return redirect(url_for('matches_page'))
+
+@app.route('/matches/remove_player/<int:mp_id>')
+def remove_player(mp_id):
+    if not session.get('admin'):
+        return redirect(url_for('matches_page'))
+    mp = MatchPlayer.query.get_or_404(mp_id)
+    db.session.delete(mp)
+    db.session.commit()
+    return redirect(url_for('matches_page'))
+
+@app.route('/matches/toggle_paid/<int:mp_id>')
+def toggle_paid(mp_id):
+    if not session.get('admin'):
+        return redirect(url_for('matches_page'))
+    mp = MatchPlayer.query.get_or_404(mp_id)
+    mp.paid = not mp.paid
+    db.session.commit()
+    return redirect(url_for('matches_page'))
+
+@app.route('/finances')
+def finances_page():
+    opening_setting = Setting.query.filter_by(key='opening_balance').first()
+    opening_balance = opening_setting.value if opening_setting else "0.0"
+    expenses = Expense.query.order_by(Expense.date.desc()).all()
+    receipts = Receipt.query.order_by(Receipt.date.desc()).all()
+    players = Player.query.order_by(Player.name.asc()).all()
+    return render_template_string(TEMPLATE, active_tab='finances', opening_balance=opening_balance, expenses=expenses, receipts=receipts, players=players)
+
+@app.route('/finances/opening', methods=['POST'])
+def update_opening():
+    if not session.get('admin'):
+        return redirect(url_for('finances_page'))
+    val = request.form.get('opening_balance')
+    if val:
+        setting = Setting.query.filter_by(key='opening_balance').first()
+        if setting:
+            setting.value = val
+        else:
+            db.session.add(Setting(key='opening_balance', value=val))
+        db.session.commit()
+    return redirect(url_for('finances_page'))
+
+@app.route('/receipts/add', methods=['POST'])
+def add_receipt():
+    if not session.get('admin'):
+        return redirect(url_for('finances_page'))
+    date = request.form.get('date')
+    player_id = request.form.get('player_id')
+    amount = request.form.get('amount')
+    note = request.form.get('note', '')
+    if date and player_id and amount:
+        db.session.add(Receipt(date=date, player_id=int(player_id), amount=float(amount), note=note))
+        db.session.commit()
+    return redirect(url_for('finances_page'))
+
+@app.route('/receipts/delete/<int:receipt_id>')
+def delete_receipt(receipt_id):
+    if not session.get('admin'):
+        return redirect(url_for('finances_page'))
+    rcpt = Receipt.query.get_or_404(receipt_id)
+    db.session.delete(rcpt)
+    db.session.commit()
+    return redirect(url_for('finances_page'))
+
+@app.route('/expenses/add', methods=['POST'])
+def add_expense():
+    if not session.get('admin'):
+        return redirect(url_for('finances_page'))
+    date = request.form.get('date')
+    description = request.form.get('description')
+    amount = request.form.get('amount')
+    if date and description and amount:
+        db.session.add(Expense(date=date, description=description, amount=float(amount)))
+        db.session.commit()
+    return redirect(url_for('finances_page'))
+
+@app.route('/expenses/delete/<int:exp_id>')
+def delete_expense(exp_id):
+    if not session.get('admin'):
+        return redirect(url_for('finances_page'))
+    exp = Expense.query.get_or_404(exp_id)
+    db.session.delete(exp)
+    db.session.commit()
+    return redirect(url_for('finances_page'))
+
+if __name__ == '__main__':
+    # Only for testing. On the server, gunicorn runs the app (see the squash service).
+    app.run(host='127.0.0.1', port=5001)
