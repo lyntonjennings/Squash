@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Nightly backup of the squash database.
 
 Uses SQLite's own backup, so the copy is safe even if someone is using the app.
@@ -5,7 +6,7 @@ Copies go to /home/administrator/squash_backups (outside the app folder).
 The newest 30 copies are kept; older ones are deleted.
 
 Run by cron each night. To run by hand:
-    ~/squash_app/venv/bin/python ~/squash_app/backup_squash.py
+    ~/squash_app/backup_squash.py
 """
 import sqlite3
 from datetime import datetime
