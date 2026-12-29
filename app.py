@@ -472,41 +472,52 @@ TEMPLATE = """
 
         {% elif active_tab == 'tournament' %}
         <!-- HANDICAP TOURNAMENT -->
+        {% macro leaderboard(table, show_out) %}
+        <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-sm">
+                <thead>
+                    <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
+                        <th class="py-2 px-2">Player</th>
+                        <th class="py-2 px-2 text-center">Matches</th>
+                        <th class="py-2 px-2 text-center">Won</th>
+                        <th class="py-2 px-2 text-center">Lost</th>
+                        <th class="py-2 px-2 text-center">Games played</th>
+                        <th class="py-2 px-2 text-center">Games W-L</th>
+                        <th class="py-2 px-2 text-center">Points +/-</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    {% for row in table %}
+                    <tr>
+                        <td class="py-2 px-2 font-medium whitespace-nowrap">{{ row.name }}{% if show_out and row.out %} <span class="text-xs text-slate-400">(out)</span>{% endif %}</td>
+                        <td class="py-2 px-2 text-center">{{ row.played }}</td>
+                        <td class="py-2 px-2 text-center font-semibold text-emerald-700">{{ row.won }}</td>
+                        <td class="py-2 px-2 text-center">{{ row.lost }}</td>
+                        <td class="py-2 px-2 text-center">{{ row.games_played }}</td>
+                        <td class="py-2 px-2 text-center whitespace-nowrap">{{ row.games_for }}-{{ row.games_against }}</td>
+                        <td class="py-2 px-2 text-center">{{ '%+d'|format(row.points_diff) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endmacro %}
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div class="lg:col-span-2 space-y-6">
+                {% if standings['Overall'] %}
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+                    <h2 class="text-xl font-bold mb-1">Overall Leaderboard</h2>
+                    <p class="text-xs text-slate-400 mb-4">All finished matches, Main and Plate together. Games played counts every completed game.</p>
+                    {{ leaderboard(standings['Overall'], false) }}
+                </div>
+                {% endif %}
                 {% for ev in ['Main', 'Plate'] %}
                 <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
                     <h2 class="text-xl font-bold mb-1">{{ ev }} Event</h2>
                     <p class="text-xs text-slate-400 mb-4">PAR to {{ game_target }}, win by 2, best of 3 games.</p>
-                    {% set table = standings[ev] %}
-                    {% if table %}
-                    <h3 class="text-sm font-semibold text-slate-500 uppercase mb-2">Leaderboard</h3>
-                    <div class="overflow-x-auto mb-6">
-                        <table class="w-full text-left border-collapse text-sm">
-                            <thead>
-                                <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
-                                    <th class="py-2 px-2">Player</th>
-                                    <th class="py-2 px-2 text-center">Played</th>
-                                    <th class="py-2 px-2 text-center">Won</th>
-                                    <th class="py-2 px-2 text-center">Lost</th>
-                                    <th class="py-2 px-2 text-center">Games</th>
-                                    <th class="py-2 px-2 text-center">Points +/-</th>
-                                </tr>
-                            </thead>
-                            <tbody class="divide-y divide-slate-100">
-                                {% for row in table %}
-                                <tr>
-                                    <td class="py-2 px-2 font-medium">{{ row.name }}{% if row.out %} <span class="text-xs text-slate-400">(out)</span>{% endif %}</td>
-                                    <td class="py-2 px-2 text-center">{{ row.played }}</td>
-                                    <td class="py-2 px-2 text-center font-semibold text-emerald-700">{{ row.won }}</td>
-                                    <td class="py-2 px-2 text-center">{{ row.lost }}</td>
-                                    <td class="py-2 px-2 text-center whitespace-nowrap">{{ row.games_for }}-{{ row.games_against }}</td>
-                                    <td class="py-2 px-2 text-center">{{ '%+d'|format(row.points_diff) }}</td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
+                    {% if standings[ev] %}
+                    <h3 class="text-sm font-semibold text-slate-500 uppercase mb-2">{{ ev }} Leaderboard</h3>
+                    <div class="mb-6">{{ leaderboard(standings[ev], true) }}</div>
                     {% endif %}
 
                     {% for rnd, rmatches in rounds[ev] %}
@@ -1266,16 +1277,19 @@ def match_info(tm):
                 info['game_point'] = f"{ball} {player.name}"
     return info
 
-def tournament_standings(event):
+def tournament_standings(event=None):
+    """Leaderboard for one event ('Main' or 'Plate'), or both together when event is None."""
     rows = {}
-    for tm in TMatch.query.filter_by(event=event).all():
+    matches = TMatch.query.filter_by(event=event).all() if event else TMatch.query.all()
+    for tm in matches:
         info = match_info(tm)
         for side, player in (('A', tm.player_a), ('B', tm.player_b)):
             r = rows.setdefault(player.id, {'name': player.name, 'played': 0, 'won': 0, 'lost': 0,
-                                            'games_for': 0, 'games_against': 0, 'points_diff': 0, 'out': False})
+                                            'games_for': 0, 'games_against': 0, 'games_played': 0, 'points_diff': 0, 'out': False})
             mine, theirs = (info['games_a'], info['games_b']) if side == 'A' else (info['games_b'], info['games_a'])
             r['games_for'] += mine
             r['games_against'] += theirs
+            r['games_played'] += mine + theirs
             for g in tm.games:
                 if game_winner(g):
                     r['points_diff'] += (g.score_a - g.score_b) if side == 'A' else (g.score_b - g.score_a)
@@ -1340,6 +1354,7 @@ def tournament_page():
             max_round = max(max_round, tm.round)
         rounds[ev] = sorted(grouped.items())
         standings[ev] = tournament_standings(ev)
+    standings['Overall'] = tournament_standings()
     names = {tp.name.strip().lower() for tp in tplayers}
     squad_not_added = sum(1 for p in Player.query.filter_by(active=True).all() if p.name.strip().lower() not in names)
     return render_template_string(TEMPLATE, active_tab='tournament', tplayers=tplayers, rounds=rounds,
