@@ -60,6 +60,37 @@ class Setting(db.Model):
     key = db.Column(db.String(50), primary_key=True)
     value = db.Column(db.String(200), nullable=False)
 
+# ---------------- Handicap tournament ----------------
+# Scoring rules: point-a-rally to 15, must win by 2, best of 3 games.
+GAME_TARGET = 15
+GAMES_TO_WIN = 2
+
+class TPlayer(db.Model):
+    """A player in the handicap tournament (separate from the team squad list)."""
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+
+class TMatch(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    event = db.Column(db.String(10), nullable=False)      # 'Main' or 'Plate'
+    round = db.Column(db.Integer, nullable=False)
+    player_a_id = db.Column(db.Integer, db.ForeignKey('t_player.id'), nullable=False)
+    player_b_id = db.Column(db.Integer, db.ForeignKey('t_player.id'), nullable=False)
+    player_a = db.relationship('TPlayer', foreign_keys=[player_a_id])
+    player_b = db.relationship('TPlayer', foreign_keys=[player_b_id])
+    games = db.relationship('TGame', backref='match', cascade='all, delete-orphan', order_by='TGame.number')
+
+class TGame(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    match_id = db.Column(db.Integer, db.ForeignKey('t_match.id'), nullable=False)
+    number = db.Column(db.Integer, nullable=False)        # game 1, 2 or 3
+    start_a = db.Column(db.Integer, nullable=False, default=0)   # handicap start
+    start_b = db.Column(db.Integer, nullable=False, default=0)
+    score_a = db.Column(db.Integer, nullable=False, default=0)
+    score_b = db.Column(db.Integer, nullable=False, default=0)
+    points = db.Column(db.String(200), nullable=False, default='')  # rally winners in order, e.g. "ABBA" (for Undo)
+    typed_in = db.Column(db.Boolean, nullable=False, default=False) # score typed in afterwards, not scored live
+
 def add_column_if_missing(table, column, definition):
     """Add a new column to an existing table (the database keeps all its data)."""
     columns = [row[1] for row in db.session.execute(text(f'PRAGMA table_info("{table}")'))]
@@ -120,6 +151,7 @@ TEMPLATE = """
 </head>
 <body class="bg-slate-50 text-slate-800 min-p-6">
     <div class="max-w-7xl mx-auto p-4 sm:p-6">
+        {% if active_tab != 'score' %}
         <header class="print:hidden mb-8 flex flex-col md:flex-row justify-between items-center bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <div>
                 <h1 class="text-3xl font-extrabold text-emerald-700">Deer Park 2 - Squash Team Manager</h1>
@@ -132,6 +164,7 @@ TEMPLATE = """
                 <a href="/matches" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Matches</a>
                 <a href="/finances" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Finances</a>
                 <a href="/statement" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Statement</a>
+                <a href="/tournament" class="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-sm font-medium">Tournament</a>
                 
                 {% if session.get('admin') %}
                     <span class="ml-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">Unlocked (Admin)</span>
@@ -141,6 +174,7 @@ TEMPLATE = """
                 {% endif %}
             </div>
         </header>
+        {% endif %}
 
         <!-- PIN MODAL -->
         <div id="pinModal" class="fixed inset-0 bg-black/50 hidden flex items-center justify-center z-50">
@@ -419,6 +453,272 @@ TEMPLATE = """
                 </div>
             </div>
         </div>
+
+        {% elif active_tab == 'tournament' %}
+        <!-- HANDICAP TOURNAMENT -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 space-y-6">
+                {% for ev in ['Main', 'Plate'] %}
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+                    <h2 class="text-xl font-bold mb-1">{{ ev }} Event</h2>
+                    <p class="text-xs text-slate-400 mb-4">PAR to {{ game_target }}, win by 2, best of 3 games.</p>
+                    {% set table = standings[ev] %}
+                    {% if table %}
+                    <h3 class="text-sm font-semibold text-slate-500 uppercase mb-2">Leaderboard</h3>
+                    <div class="overflow-x-auto mb-6">
+                        <table class="w-full text-left border-collapse text-sm">
+                            <thead>
+                                <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
+                                    <th class="py-2 px-2">Player</th>
+                                    <th class="py-2 px-2 text-center">Played</th>
+                                    <th class="py-2 px-2 text-center">Won</th>
+                                    <th class="py-2 px-2 text-center">Lost</th>
+                                    <th class="py-2 px-2 text-center">Games</th>
+                                    <th class="py-2 px-2 text-center">Points +/-</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                {% for row in table %}
+                                <tr>
+                                    <td class="py-2 px-2 font-medium">{{ row.name }}{% if row.out %} <span class="text-xs text-slate-400">(out)</span>{% endif %}</td>
+                                    <td class="py-2 px-2 text-center">{{ row.played }}</td>
+                                    <td class="py-2 px-2 text-center font-semibold text-emerald-700">{{ row.won }}</td>
+                                    <td class="py-2 px-2 text-center">{{ row.lost }}</td>
+                                    <td class="py-2 px-2 text-center whitespace-nowrap">{{ row.games_for }}-{{ row.games_against }}</td>
+                                    <td class="py-2 px-2 text-center">{{ '%+d'|format(row.points_diff) }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% endif %}
+
+                    {% for rnd, rmatches in rounds[ev] %}
+                    <h3 class="text-sm font-semibold text-slate-500 uppercase mb-2 mt-4">Round {{ rnd }}</h3>
+                    <div class="space-y-2">
+                        {% for info in rmatches %}
+                        {% set tm = info.match %}
+                        <div class="border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                            <div class="text-sm">
+                                <span class="{% if info.winner == 'A' %}font-bold text-emerald-700{% endif %}">{{ tm.player_a.name }}</span>
+                                <span class="text-slate-400">v</span>
+                                <span class="{% if info.winner == 'B' %}font-bold text-emerald-700{% endif %}">{{ tm.player_b.name }}</span>
+                                <div class="text-xs text-slate-500 mt-1">
+                                    {% for g in tm.games %}
+                                        <span class="mr-2 {% if not info.game_winners[loop.index0] %}text-amber-600 font-semibold{% endif %}">{{ g.score_a }}-{{ g.score_b }}</span>
+                                    {% else %}
+                                        <span class="italic">Not started</span>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                {% if info.winner %}
+                                    <span class="px-2 py-0.5 text-xs rounded bg-emerald-50 text-emerald-700 font-medium">Finished</span>
+                                {% elif tm.games %}
+                                    <span class="px-2 py-0.5 text-xs rounded bg-amber-50 text-amber-700 font-medium">In play</span>
+                                {% endif %}
+                                <a href="/tournament/score/{{ tm.id }}" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium rounded-lg">{{ 'View' if info.winner else 'Score' }}</a>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <p class="text-sm italic text-slate-400">No {{ ev }} matches yet.</p>
+                    {% endfor %}
+                </div>
+                {% endfor %}
+            </div>
+
+            <div class="space-y-6">
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+                    <h2 class="text-lg font-bold mb-4">Add Match</h2>
+                    {% if tplayers|length < 2 %}
+                    <p class="text-sm text-slate-500">Add at least two tournament players first (below).</p>
+                    {% else %}
+                    <form method="POST" action="/tournament/matches/add" onsubmit="requirePin(event)" class="space-y-3">
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-xs text-slate-500 mb-1">Event</label>
+                                <select name="event" class="w-full text-sm px-2 py-2 border border-slate-300 rounded-lg">
+                                    <option value="Main">Main</option>
+                                    <option value="Plate">Plate</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-slate-500 mb-1">Round</label>
+                                <input type="number" name="round" min="1" value="{{ next_round }}" required class="w-full text-sm px-2 py-2 border border-slate-300 rounded-lg">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs text-slate-500 mb-1">Player</label>
+                            <select name="player_a" class="w-full text-sm px-2 py-2 border border-slate-300 rounded-lg">
+                                {% for tp in tplayers %}<option value="{{ tp.id }}">{{ tp.name }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs text-slate-500 mb-1">plays</label>
+                            <select name="player_b" class="w-full text-sm px-2 py-2 border border-slate-300 rounded-lg">
+                                {% for tp in tplayers %}<option value="{{ tp.id }}" {% if loop.index == 2 %}selected{% endif %}>{{ tp.name }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg">Add Match</button>
+                    </form>
+                    {% endif %}
+                    {% if message %}<p class="text-sm text-rose-600 mt-3">{{ message }}</p>{% endif %}
+                </div>
+
+                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+                    <h2 class="text-lg font-bold mb-4">Tournament Players ({{ tplayers|length }})</h2>
+                    <form method="POST" action="/tournament/players/add" onsubmit="requirePin(event)" class="flex gap-2 mb-4">
+                        <input type="text" name="name" required placeholder="Player name" class="flex-1 text-sm px-2 py-2 border border-slate-300 rounded-lg">
+                        <button type="submit" class="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg">Add</button>
+                    </form>
+                    {% if squad_not_added %}
+                    <form method="POST" action="/tournament/players/add_squad" onsubmit="requirePin(event)" class="mb-4">
+                        <button type="submit" class="w-full py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium rounded-lg">Add all {{ squad_not_added }} active squad players</button>
+                    </form>
+                    {% endif %}
+                    <div class="divide-y divide-slate-100">
+                        {% for tp in tplayers %}
+                        <details class="py-2">
+                            <summary class="text-sm cursor-pointer">{{ tp.name }}</summary>
+                            <form method="POST" action="/tournament/players/rename/{{ tp.id }}" onsubmit="requirePin(event)" class="flex gap-2 mt-2">
+                                <input type="text" name="name" value="{{ tp.name }}" required class="flex-1 text-sm px-2 py-1 border border-slate-300 rounded-lg">
+                                <button type="submit" class="px-3 py-1 bg-slate-800 text-white text-xs font-medium rounded-lg">Rename</button>
+                            </form>
+                            {% if tp.id not in used_player_ids %}
+                            <form method="POST" action="/tournament/players/delete/{{ tp.id }}" onsubmit="if (!confirm('Remove {{ tp.name }}?')) { event.preventDefault(); return; } requirePin(event)" class="mt-1">
+                                <button type="submit" class="text-xs text-rose-500 hover:underline">Remove player</button>
+                            </form>
+                            {% endif %}
+                        </details>
+                        {% else %}
+                        <p class="text-sm italic text-slate-400">No players yet.</p>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        {% elif active_tab == 'score' %}
+        <!-- SCORING SCREEN (phone first) -->
+        {% set tm = info.match %}
+        {% set g = info.current %}
+        {% set last = info.last %}
+        <div class="max-w-xl mx-auto">
+            <div class="flex items-center justify-between mb-3">
+                <a href="/tournament" class="text-sm text-slate-600 hover:text-emerald-700">&larr; Tournament</a>
+                <span class="text-xs text-slate-500">{{ tm.event }} &middot; Round {{ tm.round }}</span>
+                {% if session.get('admin') %}
+                    <span class="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">Ref</span>
+                {% else %}
+                    <button onclick="openPinModal()" class="px-2 py-1 bg-amber-100 text-amber-800 text-xs font-semibold rounded-lg">PIN to score</button>
+                {% endif %}
+            </div>
+
+            <!-- games so far -->
+            <div class="bg-white rounded-xl border border-slate-200 p-3 mb-3 text-sm">
+                <div class="grid grid-cols-[1fr_auto_auto_auto] gap-x-4 gap-y-1 items-center">
+                    <span></span>
+                    {% for n in range(1, 4) %}<span class="text-xs text-slate-400 text-center">G{{ n }}</span>{% endfor %}
+                    {% for side, player in [('A', tm.player_a), ('B', tm.player_b)] %}
+                        <span class="font-semibold truncate {% if info.winner == side %}text-emerald-700{% endif %}">{{ player.name }}{% if info.winner == side %} &#10003;{% endif %}</span>
+                        {% for n in range(3) %}
+                            {% if n < tm.games|length %}
+                                {% set gg = tm.games[n] %}
+                                <span class="text-center tabular-nums {% if info.game_winners[n] == side %}font-bold text-emerald-700{% endif %}">{{ gg.score_a if side == 'A' else gg.score_b }}</span>
+                            {% else %}
+                                <span class="text-center text-slate-300">-</span>
+                            {% endif %}
+                        {% endfor %}
+                    {% endfor %}
+                </div>
+            </div>
+
+            {% if message %}<p class="text-sm text-rose-600 mb-3 text-center">{{ message }}</p>{% endif %}
+
+            {% if g %}
+            <!-- live game -->
+            <div class="text-center text-xs text-slate-500 mb-2">Game {{ g.number }} &middot; started {{ g.start_a }} / {{ g.start_b }}</div>
+            <div class="grid grid-cols-2 gap-3">
+                {% for side, player, score in [('A', tm.player_a, g.score_a), ('B', tm.player_b, g.score_b)] %}
+                <div class="bg-white rounded-xl border border-slate-200 p-3 text-center">
+                    <div class="font-semibold truncate">{{ player.name }}</div>
+                    <div class="text-7xl font-extrabold tabular-nums my-2 {% if score < 0 %}text-rose-600{% endif %}">{{ score }}</div>
+                    {% if session.get('admin') %}
+                    <form method="POST" action="/tournament/score/{{ tm.id }}/point" onsubmit="this.querySelector('button').disabled = true">
+                        <input type="hidden" name="side" value="{{ side }}">
+                        <input type="hidden" name="expect" value="{{ g.points|length }}">
+                        <button type="submit" class="w-full h-28 bg-emerald-600 active:bg-emerald-800 text-white text-4xl font-bold rounded-xl">+1</button>
+                    </form>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+            {% if info.game_point %}<p class="text-center text-sm font-semibold text-amber-600 mt-3">{{ info.game_point }}</p>{% endif %}
+            {% elif info.winner %}
+            <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-6 text-center">
+                <div class="text-sm text-emerald-700">Match won by</div>
+                <div class="text-3xl font-extrabold text-emerald-800">{{ tm.player_a.name if info.winner == 'A' else tm.player_b.name }}</div>
+                <div class="text-sm text-emerald-700 mt-1">{{ info.games_a }}-{{ info.games_b }} in games</div>
+            </div>
+            {% elif session.get('admin') %}
+            <!-- set up the next game -->
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+                <h3 class="font-bold mb-1">Game {{ info.next_number }}: starting handicap</h3>
+                <p class="text-xs text-slate-500 mb-3">Each player's starting score. Use a minus for owing points, e.g. -5.</p>
+                <form method="POST" action="/tournament/score/{{ tm.id }}/start" class="space-y-3">
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-sm font-medium truncate mb-1">{{ tm.player_a.name }}</label>
+                            <input type="number" name="start_a" value="{{ info.default_a }}" required inputmode="numeric" class="w-full text-2xl text-center px-2 py-2 border border-slate-300 rounded-lg">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium truncate mb-1">{{ tm.player_b.name }}</label>
+                            <input type="number" name="start_b" value="{{ info.default_b }}" required inputmode="numeric" class="w-full text-2xl text-center px-2 py-2 border border-slate-300 rounded-lg">
+                        </div>
+                    </div>
+                    <button type="submit" class="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl">Start Game {{ info.next_number }}</button>
+                </form>
+                <details class="mt-4">
+                    <summary class="text-xs text-slate-600 cursor-pointer">Game already played? Type in the final score</summary>
+                    <form method="POST" action="/tournament/score/{{ tm.id }}/typed" class="mt-2 space-y-2">
+                        <div class="grid grid-cols-2 gap-3">
+                            <input type="number" name="score_a" required placeholder="{{ tm.player_a.name }}" class="w-full text-center px-2 py-2 border border-slate-300 rounded-lg">
+                            <input type="number" name="score_b" required placeholder="{{ tm.player_b.name }}" class="w-full text-center px-2 py-2 border border-slate-300 rounded-lg">
+                        </div>
+                        <button type="submit" class="w-full py-2 bg-slate-800 text-white text-sm font-medium rounded-lg">Save Game {{ info.next_number }} score</button>
+                    </form>
+                </details>
+            </div>
+            {% else %}
+            <p class="text-center text-sm text-slate-500">Waiting for the next game to start.</p>
+            {% endif %}
+
+            {% if session.get('admin') and last %}
+            <div class="flex justify-center gap-3 mt-4">
+                {% if last.points %}
+                <form method="POST" action="/tournament/score/{{ tm.id }}/undo" onsubmit="this.querySelector('button').disabled = true">
+                    <input type="hidden" name="expect" value="{{ last.points|length }}">
+                    <button type="submit" class="px-6 py-3 bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold rounded-xl">&#8630; Undo last point</button>
+                </form>
+                {% else %}
+                <form method="POST" action="/tournament/score/{{ tm.id }}/remove_game" onsubmit="if (!confirm('Remove game {{ last.number }}?')) event.preventDefault()">
+                    <button type="submit" class="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium rounded-xl">Remove game {{ last.number }} (to change its handicap or score)</button>
+                </form>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            {% if session.get('admin') and not tm.games %}
+            <form method="POST" action="/tournament/matches/delete/{{ tm.id }}" onsubmit="if (!confirm('Delete this match?')) event.preventDefault()" class="text-center mt-8">
+                <button type="submit" class="text-xs text-rose-500 hover:underline">Delete this match (added by mistake)</button>
+            </form>
+            {% endif %}
+        </div>
+        {% if not session.get('admin') and not info.winner %}
+        <script>setTimeout(function () { location.reload(); }, 10000);</script>
+        {% endif %}
 
         {% elif active_tab == 'statement' %}
         <!-- KITTY STATEMENT -->
@@ -780,6 +1080,236 @@ def save_lineup(match_id):
         db.session.add(MatchPlayer(match_id=m.id, player_id=player_id, free=player_id in free_ids))
     db.session.commit()
     return redirect(url_for('matches_page') + f'#match-{m.id}')
+
+# ---------------- Handicap tournament: logic ----------------
+def game_winner(g):
+    """'A' or 'B' once a game is won (reached the target and 2 clear), else None."""
+    if g.score_a >= GAME_TARGET and g.score_a - g.score_b >= 2:
+        return 'A'
+    if g.score_b >= GAME_TARGET and g.score_b - g.score_a >= 2:
+        return 'B'
+    return None
+
+def match_info(tm):
+    game_winners = [game_winner(g) for g in tm.games]
+    games_a = game_winners.count('A')
+    games_b = game_winners.count('B')
+    winner = 'A' if games_a >= GAMES_TO_WIN else 'B' if games_b >= GAMES_TO_WIN else None
+    last = tm.games[-1] if tm.games else None
+    current = last if (last and game_winners[-1] is None) else None
+    info = {'match': tm, 'game_winners': game_winners, 'games_a': games_a, 'games_b': games_b,
+            'winner': winner, 'current': current, 'last': last,
+            'next_number': len(tm.games) + 1,
+            'default_a': last.start_a if last else 0, 'default_b': last.start_b if last else 0,
+            'game_point': ''}
+    if current:
+        for side, mine, theirs, player in (('A', current.score_a, current.score_b, tm.player_a),
+                                           ('B', current.score_b, current.score_a, tm.player_b)):
+            if mine + 1 >= GAME_TARGET and mine + 1 - theirs >= 2:
+                info['game_point'] = f"Game ball {player.name}"
+    return info
+
+def tournament_standings(event):
+    rows = {}
+    for tm in TMatch.query.filter_by(event=event).all():
+        info = match_info(tm)
+        for side, player in (('A', tm.player_a), ('B', tm.player_b)):
+            r = rows.setdefault(player.id, {'name': player.name, 'played': 0, 'won': 0, 'lost': 0,
+                                            'games_for': 0, 'games_against': 0, 'points_diff': 0, 'out': False})
+            mine, theirs = (info['games_a'], info['games_b']) if side == 'A' else (info['games_b'], info['games_a'])
+            r['games_for'] += mine
+            r['games_against'] += theirs
+            for g in tm.games:
+                if game_winner(g):
+                    r['points_diff'] += (g.score_a - g.score_b) if side == 'A' else (g.score_b - g.score_a)
+            if info['winner']:
+                r['played'] += 1
+                if info['winner'] == side:
+                    r['won'] += 1
+                else:
+                    r['lost'] += 1
+                    r['out'] = True
+    return sorted(rows.values(), key=lambda r: (-r['won'], r['lost'], -(r['games_for'] - r['games_against']), -r['points_diff'], r['name']))
+
+def parse_int(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+@app.route('/tournament')
+def tournament_page():
+    tplayers = TPlayer.query.order_by(TPlayer.name.asc()).all()
+    rounds, standings = {}, {}
+    used = set()
+    max_round = 1
+    for ev in ('Main', 'Plate'):
+        matches = TMatch.query.filter_by(event=ev).order_by(TMatch.round.asc(), TMatch.id.asc()).all()
+        grouped = {}
+        for tm in matches:
+            grouped.setdefault(tm.round, []).append(match_info(tm))
+            used.update((tm.player_a_id, tm.player_b_id))
+            max_round = max(max_round, tm.round)
+        rounds[ev] = sorted(grouped.items())
+        standings[ev] = tournament_standings(ev)
+    names = {tp.name.strip().lower() for tp in tplayers}
+    squad_not_added = sum(1 for p in Player.query.filter_by(active=True).all() if p.name.strip().lower() not in names)
+    return render_template_string(TEMPLATE, active_tab='tournament', tplayers=tplayers, rounds=rounds,
+                                  standings=standings, used_player_ids=used, next_round=max_round,
+                                  squad_not_added=squad_not_added, game_target=GAME_TARGET,
+                                  message=request.args.get('msg', ''))
+
+@app.route('/tournament/players/add', methods=['POST'])
+def tournament_add_player():
+    if session.get('admin'):
+        name = (request.form.get('name') or '').strip()
+        if name:
+            db.session.add(TPlayer(name=name))
+            db.session.commit()
+    return redirect(url_for('tournament_page'))
+
+@app.route('/tournament/players/add_squad', methods=['POST'])
+def tournament_add_squad():
+    if session.get('admin'):
+        names = {tp.name.strip().lower() for tp in TPlayer.query.all()}
+        for p in Player.query.filter_by(active=True).all():
+            if p.name.strip().lower() not in names:
+                db.session.add(TPlayer(name=p.name.strip()))
+        db.session.commit()
+    return redirect(url_for('tournament_page'))
+
+@app.route('/tournament/players/rename/<int:tp_id>', methods=['POST'])
+def tournament_rename_player(tp_id):
+    if session.get('admin'):
+        tp = db.get_or_404(TPlayer, tp_id)
+        name = (request.form.get('name') or '').strip()
+        if name:
+            tp.name = name
+            db.session.commit()
+    return redirect(url_for('tournament_page'))
+
+@app.route('/tournament/players/delete/<int:tp_id>', methods=['POST'])
+def tournament_delete_player(tp_id):
+    if session.get('admin'):
+        tp = db.get_or_404(TPlayer, tp_id)
+        in_use = TMatch.query.filter((TMatch.player_a_id == tp_id) | (TMatch.player_b_id == tp_id)).first()
+        if not in_use:
+            db.session.delete(tp)
+            db.session.commit()
+    return redirect(url_for('tournament_page'))
+
+@app.route('/tournament/matches/add', methods=['POST'])
+def tournament_add_match():
+    if not session.get('admin'):
+        return redirect(url_for('tournament_page'))
+    event = request.form.get('event')
+    rnd = parse_int(request.form.get('round'))
+    a = parse_int(request.form.get('player_a'))
+    b = parse_int(request.form.get('player_b'))
+    if event not in ('Main', 'Plate') or not rnd or rnd < 1 or not a or not b:
+        return redirect(url_for('tournament_page', msg='Please fill in every box.'))
+    if a == b:
+        return redirect(url_for('tournament_page', msg='A player cannot play against themselves.'))
+    if not db.session.get(TPlayer, a) or not db.session.get(TPlayer, b):
+        return redirect(url_for('tournament_page', msg='Player not found.'))
+    db.session.add(TMatch(event=event, round=rnd, player_a_id=a, player_b_id=b))
+    db.session.commit()
+    return redirect(url_for('tournament_page'))
+
+@app.route('/tournament/matches/delete/<int:tm_id>', methods=['POST'])
+def tournament_delete_match(tm_id):
+    if session.get('admin'):
+        tm = db.get_or_404(TMatch, tm_id)
+        if not tm.games:
+            db.session.delete(tm)
+            db.session.commit()
+            return redirect(url_for('tournament_page'))
+    return redirect(url_for('score_page', tm_id=tm_id))
+
+@app.route('/tournament/score/<int:tm_id>')
+def score_page(tm_id):
+    tm = db.get_or_404(TMatch, tm_id)
+    return render_template_string(TEMPLATE, active_tab='score', info=match_info(tm), message=request.args.get('msg', ''))
+
+def back_to_score(tm_id, msg=''):
+    return redirect(url_for('score_page', tm_id=tm_id, msg=msg) if msg else url_for('score_page', tm_id=tm_id), code=303)
+
+@app.route('/tournament/score/<int:tm_id>/start', methods=['POST'])
+def score_start_game(tm_id):
+    tm = db.get_or_404(TMatch, tm_id)
+    if not session.get('admin'):
+        return back_to_score(tm_id)
+    info = match_info(tm)
+    if info['current'] or info['winner'] or len(tm.games) >= 3:
+        return back_to_score(tm_id)
+    sa, sb = parse_int(request.form.get('start_a')), parse_int(request.form.get('start_b'))
+    if sa is None or sb is None or not (-50 <= sa < GAME_TARGET) or not (-50 <= sb < GAME_TARGET):
+        return back_to_score(tm_id, f'Starting handicaps must be whole numbers below {GAME_TARGET}.')
+    db.session.add(TGame(match_id=tm.id, number=info['next_number'], start_a=sa, start_b=sb, score_a=sa, score_b=sb, points=''))
+    db.session.commit()
+    return back_to_score(tm_id)
+
+@app.route('/tournament/score/<int:tm_id>/typed', methods=['POST'])
+def score_typed_game(tm_id):
+    """Save the final score of a game that was played before live scoring."""
+    tm = db.get_or_404(TMatch, tm_id)
+    if not session.get('admin'):
+        return back_to_score(tm_id)
+    info = match_info(tm)
+    if info['current'] or info['winner'] or len(tm.games) >= 3:
+        return back_to_score(tm_id)
+    sa, sb = parse_int(request.form.get('score_a')), parse_int(request.form.get('score_b'))
+    if sa is None or sb is None:
+        return back_to_score(tm_id, 'Please type both scores.')
+    g = TGame(match_id=tm.id, number=info['next_number'], start_a=0, start_b=0, score_a=sa, score_b=sb, points='', typed_in=True)
+    if not game_winner(g):
+        return back_to_score(tm_id, f'{sa}-{sb} is not a finished game (first to {GAME_TARGET}, 2 clear).')
+    db.session.add(g)
+    db.session.commit()
+    return back_to_score(tm_id)
+
+@app.route('/tournament/score/<int:tm_id>/point', methods=['POST'])
+def score_point(tm_id):
+    tm = db.get_or_404(TMatch, tm_id)
+    if not session.get('admin'):
+        return back_to_score(tm_id)
+    g = match_info(tm)['current']
+    side = request.form.get('side')
+    # 'expect' stops a double tap (or a second phone) adding the same point twice
+    if g and side in ('A', 'B') and parse_int(request.form.get('expect')) == len(g.points):
+        if side == 'A':
+            g.score_a += 1
+        else:
+            g.score_b += 1
+        g.points += side
+        db.session.commit()
+    return back_to_score(tm_id)
+
+@app.route('/tournament/score/<int:tm_id>/undo', methods=['POST'])
+def score_undo(tm_id):
+    tm = db.get_or_404(TMatch, tm_id)
+    if not session.get('admin'):
+        return back_to_score(tm_id)
+    g = tm.games[-1] if tm.games else None
+    if g and g.points and parse_int(request.form.get('expect')) == len(g.points):
+        if g.points[-1] == 'A':
+            g.score_a -= 1
+        else:
+            g.score_b -= 1
+        g.points = g.points[:-1]
+        db.session.commit()
+    return back_to_score(tm_id)
+
+@app.route('/tournament/score/<int:tm_id>/remove_game', methods=['POST'])
+def score_remove_game(tm_id):
+    tm = db.get_or_404(TMatch, tm_id)
+    if not session.get('admin'):
+        return back_to_score(tm_id)
+    g = tm.games[-1] if tm.games else None
+    if g and not g.points:          # only a game with no live points left (use Undo first)
+        db.session.delete(g)
+        db.session.commit()
+    return back_to_score(tm_id)
 
 def build_statement(date_from='', date_to=''):
     """Kitty statement: opening balance, then payments in and expenses out by date, with a running balance.
