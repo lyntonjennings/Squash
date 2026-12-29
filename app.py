@@ -90,6 +90,9 @@ class TGame(db.Model):
     score_b = db.Column(db.Integer, nullable=False, default=0)
     points = db.Column(db.String(200), nullable=False, default='')  # rally winners in order, e.g. "ABBA" (for Undo)
     typed_in = db.Column(db.Boolean, nullable=False, default=False) # score typed in afterwards, not scored live
+    serve_by = db.Column(db.String(1), nullable=False, default='')   # 'A' or 'B' ('' = not set yet)
+    serve_side = db.Column(db.String(1), nullable=False, default='R')  # 'R' or 'L'
+    serve_log = db.Column(db.String(400), nullable=False, default='')  # serve before each rally, e.g. "ARALBR" (for Undo)
 
 def add_column_if_missing(table, column, definition):
     """Add a new column to an existing table (the database keeps all its data)."""
@@ -131,6 +134,9 @@ with app.app_context():
     # Database additions (safe to run every start-up)
     add_column_if_missing('match', 'fee', 'fee FLOAT NOT NULL DEFAULT 10.0')
     add_column_if_missing('match_player', 'free', 'free BOOLEAN NOT NULL DEFAULT 0')
+    add_column_if_missing('t_game', 'serve_by', "serve_by VARCHAR(1) NOT NULL DEFAULT ''")
+    add_column_if_missing('t_game', 'serve_side', "serve_side VARCHAR(1) NOT NULL DEFAULT 'R'")
+    add_column_if_missing('t_game', 'serve_log', "serve_log VARCHAR(400) NOT NULL DEFAULT ''")
     for key, default in (('opening_balance', '0.0'), ('match_fee', '10.0')):
         if not db.session.get(Setting, key):
             try:
@@ -644,6 +650,11 @@ TEMPLATE = """
                 {% for side, player, score in [('A', tm.player_a, g.score_a), ('B', tm.player_b, g.score_b)] %}
                 <div class="bg-white rounded-xl border border-slate-200 p-3 text-center">
                     <div class="font-semibold truncate">{{ player.name }}</div>
+                    {% if g.serve_by == side %}
+                    <div class="mt-1 py-1 rounded-lg bg-amber-400 text-slate-900 text-sm font-extrabold tracking-wide">SERVING &middot; {{ 'RIGHT' if g.serve_side == 'R' else 'LEFT' }}</div>
+                    {% else %}
+                    <div class="mt-1 py-1 text-sm">&nbsp;</div>
+                    {% endif %}
                     <div class="text-7xl font-extrabold tabular-nums my-2 {% if score < 0 %}text-rose-600{% endif %}">{{ score }}</div>
                     {% if session.get('admin') %}
                     <form method="POST" action="/tournament/score/{{ tm.id }}/point" onsubmit="this.querySelector('button').disabled = true">
@@ -656,6 +667,41 @@ TEMPLATE = """
                 {% endfor %}
             </div>
             {% if info.game_point %}<p class="text-center text-sm font-semibold text-amber-600 mt-3">{{ info.game_point }}</p>{% endif %}
+            {% if session.get('admin') %}
+                {% if g.serve_by in ['A', 'B'] %}
+                <form method="POST" action="/tournament/score/{{ tm.id }}/serve" class="text-center mt-3">
+                    <input type="hidden" name="serve_by" value="{{ g.serve_by }}">
+                    <input type="hidden" name="serve_side" value="{{ 'L' if g.serve_side == 'R' else 'R' }}">
+                    <button type="submit" class="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 text-sm font-semibold rounded-lg">Swap side (serve from the {{ 'left' if g.serve_side == 'R' else 'right' }})</button>
+                </form>
+                <details class="text-center mt-2">
+                    <summary class="text-xs text-slate-500 cursor-pointer">Wrong server?</summary>
+                    <div class="flex justify-center gap-2 mt-2">
+                        {% for side, player in [('A', tm.player_a), ('B', tm.player_b)] %}
+                        <form method="POST" action="/tournament/score/{{ tm.id }}/serve">
+                            <input type="hidden" name="serve_by" value="{{ side }}">
+                            <input type="hidden" name="serve_side" value="R">
+                            <button type="submit" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-xs font-medium rounded-lg">{{ player.name }} serves (right)</button>
+                        </form>
+                        {% endfor %}
+                    </div>
+                </details>
+                {% else %}
+                <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 mt-3 text-center">
+                    <p class="text-sm font-semibold text-amber-900 mb-2">Who is serving now?</p>
+                    <div class="flex justify-center gap-2">
+                        {% for side, player in [('A', tm.player_a), ('B', tm.player_b)] %}
+                        <form method="POST" action="/tournament/score/{{ tm.id }}/serve">
+                            <input type="hidden" name="serve_by" value="{{ side }}">
+                            <input type="hidden" name="serve_side" value="R">
+                            <button type="submit" class="px-4 py-2 bg-amber-400 hover:bg-amber-500 text-slate-900 text-sm font-bold rounded-lg">{{ player.name }}</button>
+                        </form>
+                        {% endfor %}
+                    </div>
+                    <p class="text-xs text-amber-800 mt-2">They start on the right; use Swap side if not.</p>
+                </div>
+                {% endif %}
+            {% endif %}
             {% elif info.winner %}
             <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-6 text-center">
                 <div class="text-sm text-emerald-700">Match won by</div>
@@ -676,6 +722,17 @@ TEMPLATE = """
                         <div>
                             <label class="block text-sm font-medium truncate mb-1">{{ tm.player_b.name }}</label>
                             <input type="number" name="start_b" value="{{ info.default_b }}" required inputmode="numeric" class="w-full text-2xl text-center px-2 py-2 border border-slate-300 rounded-lg">
+                        </div>
+                    </div>
+                    <div>
+                        <p class="text-sm font-medium mb-1">Serves first{% if info.next_number > 1 %} <span class="text-xs text-slate-400">(winner of the last game)</span>{% endif %}</p>
+                        <div class="grid grid-cols-2 gap-3">
+                            {% for side, player in [('A', tm.player_a), ('B', tm.player_b)] %}
+                            <label class="flex items-center gap-2 border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                                <input type="radio" name="serve_by" value="{{ side }}" {% if info.default_server == side %}checked{% endif %} class="w-5 h-5 accent-amber-500">
+                                <span class="truncate">{{ player.name }}</span>
+                            </label>
+                            {% endfor %}
                         </div>
                     </div>
                     <button type="submit" class="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl">Start Game {{ info.next_number }}</button>
@@ -1101,6 +1158,7 @@ def match_info(tm):
             'winner': winner, 'current': current, 'last': last,
             'next_number': len(tm.games) + 1,
             'default_a': last.start_a if last else 0, 'default_b': last.start_b if last else 0,
+            'default_server': (game_winners[-1] or 'A') if last else 'A',
             'game_point': ''}
     if current:
         for side, mine, theirs, player in (('A', current.score_a, current.score_b, tm.player_a),
@@ -1245,7 +1303,9 @@ def score_start_game(tm_id):
     sa, sb = parse_int(request.form.get('start_a')), parse_int(request.form.get('start_b'))
     if sa is None or sb is None or not (-50 <= sa < GAME_TARGET) or not (-50 <= sb < GAME_TARGET):
         return back_to_score(tm_id, f'Starting handicaps must be whole numbers below {GAME_TARGET}.')
-    db.session.add(TGame(match_id=tm.id, number=info['next_number'], start_a=sa, start_b=sb, score_a=sa, score_b=sb, points=''))
+    first = request.form.get('serve_by')
+    db.session.add(TGame(match_id=tm.id, number=info['next_number'], start_a=sa, start_b=sb, score_a=sa, score_b=sb, points='',
+                         serve_by=first if first in ('A', 'B') else '', serve_side='R'))
     db.session.commit()
     return back_to_score(tm_id)
 
@@ -1282,6 +1342,24 @@ def score_point(tm_id):
         else:
             g.score_b += 1
         g.points += side
+        if g.serve_by in ('A', 'B'):
+            g.serve_log += g.serve_by + g.serve_side
+            if side == g.serve_by:
+                g.serve_side = 'L' if g.serve_side == 'R' else 'R'   # server won: keeps serve, changes side
+            else:
+                g.serve_by, g.serve_side = side, 'R'                 # hand-out: new server starts on the right
+        db.session.commit()
+    return back_to_score(tm_id)
+
+@app.route('/tournament/score/<int:tm_id>/serve', methods=['POST'])
+def score_set_serve(tm_id):
+    tm = db.get_or_404(TMatch, tm_id)
+    if not session.get('admin'):
+        return back_to_score(tm_id)
+    g = match_info(tm)['current']
+    by, side = request.form.get('serve_by'), request.form.get('serve_side')
+    if g and by in ('A', 'B') and side in ('R', 'L'):
+        g.serve_by, g.serve_side = by, side
         db.session.commit()
     return back_to_score(tm_id)
 
@@ -1297,6 +1375,9 @@ def score_undo(tm_id):
         else:
             g.score_b -= 1
         g.points = g.points[:-1]
+        if g.serve_log:
+            g.serve_by, g.serve_side = g.serve_log[-2], g.serve_log[-1]
+            g.serve_log = g.serve_log[:-2]
         db.session.commit()
     return back_to_score(tm_id)
 
