@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#f5f7fa">
+<title>Squash Scorer</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --ink: #1f2d3d; --muted: #5b6b7f; --line: #e3e8ee;
+    --navy: #22374e; --accent: #e2703a; --p1: #2c5d8f; --p2: #a6472a;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: Roboto, "Segoe UI", system-ui, -apple-system, Arial, sans-serif; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+  input { font: inherit; }
+  #app { max-width: 540px; margin: 0 auto; min-height: 100vh; padding: 12px 16px 24px; }
+
+  /* top bar */
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  .bar h1 { font-size: 22px; font-weight: 500; margin: 0; }
+  .bar .link { color: var(--ink); font-size: 16px; padding: 8px 4px; }
+  .bar .icon { font-size: 26px; padding: 4px 8px; line-height: 1; }
+  .bar .next { color: var(--accent); }
+
+  /* setup */
+  .brand { display: flex; align-items: center; gap: 14px; margin: 18px 0 6px; }
+  .brand .logo { width: 56px; height: 56px; border-radius: 14px; background: #fbe9df; display: grid; place-items: center; }
+  .brand h1 { font-size: 40px; margin: 0; font-weight: 800; letter-spacing: -1px; }
+  .sub { color: var(--muted); font-size: 18px; margin: 0 0 22px; }
+  h2.section { font-size: 18px; font-weight: 500; margin: 22px 0 10px; }
+  .chips { display: flex; gap: 10px; }
+  .chip { padding: 12px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: 16px; }
+  .chip.on { border: 2px solid var(--navy); background: #eef2f7; font-weight: 700; }
+  .chip.off { color: #a7b2bf; }
+  .pcard { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; }
+  .pcard label { display: block; font-size: 13px; letter-spacing: 3px; margin-bottom: 8px; text-transform: uppercase; }
+  .pcard input { width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #f6f8fa; font-size: 18px; color: var(--ink); }
+  .fcard { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; justify-content: space-between; align-items: flex-start; }
+  .fcard b { font-size: 18px; font-weight: 500; }
+  .fcard .muted { color: var(--muted); margin-top: 4px; }
+  .fcard .change { color: var(--p1); font-size: 16px; }
+  .primary { display: block; width: 100%; background: var(--navy); color: #fff; border-radius: 16px; padding: 16px; font-size: 19px; font-weight: 600; margin-top: 22px; }
+  .primary:disabled { opacity: .45; }
+  .ghost { display: block; width: 100%; color: var(--accent); font-weight: 700; font-size: 18px; padding: 14px; }
+  .err { color: #c0392b; font-size: 14px; margin-top: 8px; min-height: 18px; }
+
+  /* players row (circles) */
+  .people { display: flex; justify-content: space-between; align-items: flex-start; margin: 6px 4px 10px; }
+  .person { width: 42%; text-align: center; }
+  .person .ring { width: 92px; height: 92px; margin: 0 auto; border-radius: 50%; border: 4px solid; display: grid; place-items: center; background: #f7f9fb; }
+  .person .ring.sel { box-shadow: 0 0 0 4px #fff, 0 0 0 7px var(--navy); }
+  .person .name { margin-top: 8px; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .palette { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin: 12px 0; }
+  .swatch { aspect-ratio: 1 / 1; border-radius: 10px; border: 1px solid #cfd6de; }
+  .swatch.mine { outline: 3px solid var(--navy); outline-offset: 2px; }
+  .timer-big { display: flex; align-items: center; justify-content: center; gap: 14px; font-size: 56px; font-weight: 800; color: #4d5c70; margin: 26px 0 10px; font-variant-numeric: tabular-nums; }
+  .hint { text-align: center; color: var(--muted); margin-top: 10px; }
+
+  /* scoring */
+  .board { display: grid; grid-template-columns: 1fr 64px 1fr; gap: 0 6px; }
+  .col { display: flex; flex-direction: column; gap: 10px; }
+  .score { position: relative; background: var(--card); border-radius: 14px; text-align: center; padding: 10px 6px 12px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.06); border-bottom: 4px solid; min-height: 132px; }
+  .score .n { font-size: 68px; font-weight: 800; line-height: 1.1; color: #4d5c70; font-variant-numeric: tabular-nums; }
+  .score .n.neg { color: #c0392b; }
+  .score .serving { color: var(--muted); font-size: 16px; min-height: 20px; }
+  .score .side { position: absolute; top: 0; right: 0; min-width: 38px; height: 38px; border-radius: 0 14px 0 8px; font-size: 20px; font-weight: 700; display: grid; place-items: center; }
+  .act { background: var(--card); border-radius: 14px; padding: 14px 10px; font-weight: 900; font-size: 21px; text-align: center;
+    box-shadow: 0 1px 3px rgba(0,0,0,.06); border-bottom: 4px solid; min-height: 64px; letter-spacing: .5px; }
+  .act.won { min-height: 112px; font-size: 26px; text-align: left; padding-left: 16px; line-height: 1.15; border-color: #d4b35a; }
+  .act.let { border-color: var(--accent); }
+  .act.other { border-color: #e04848; }
+  .act:active { transform: scale(.98); background: #eef2f7; }
+  .line { position: relative; }                 /* the timeline never makes the board taller: it scrolls inside */
+  .line .stem { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: var(--accent); transform: translateX(-1px); }
+  .tl { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; padding-top: 6px;
+    overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+  .tl::-webkit-scrollbar { display: none; }
+  .tl .c { font-size: 14px; font-weight: 500; padding: 2px 8px; border-radius: 12px; width: max-content; max-width: 62px; white-space: nowrap; }
+  .tl .c.l { align-self: flex-start; } .tl .c.r { align-self: flex-end; }
+  .dot { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); margin: 30px auto 0; box-shadow: 0 0 0 8px rgba(226,112,58,.18); position: relative; z-index: 1; }
+  .ball { text-align: center; font-weight: 800; color: var(--accent); letter-spacing: 1px; min-height: 22px; margin-bottom: 4px; }
+  .times { display: flex; justify-content: space-between; margin: 18px 4px 10px; color: var(--muted); }
+  .times .v { font-size: 34px; font-weight: 800; color: #4d5c70; font-variant-numeric: tabular-nums; }
+  .undo { display: block; width: 100%; border: 2px solid var(--line); background: var(--card); border-radius: 14px; padding: 12px; font-size: 22px; font-weight: 800; color: #4d5c70; }
+  .saved { text-align: center; font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 16px; }
+  .saved.bad { color: #c0392b; font-weight: 600; }
+
+  /* summary */
+  .games-big { display: grid; grid-template-columns: 1fr 6px 1fr; align-items: center; margin: 10px 0 18px; }
+  .games-big .g { font-size: 80px; font-weight: 800; color: #4d5c70; text-align: center; }
+  .games-big .sep { height: 110px; background: var(--accent); border-radius: 3px; }
+  .done-title { color: var(--accent); font-weight: 800; font-size: 26px; text-align: center; line-height: 1.2; }
+  .gt-head, .gt-row { display: grid; grid-template-columns: 1fr 1.2fr 1.2fr 1fr; align-items: center; }
+  .gt-head { color: var(--muted); font-size: 17px; padding: 0 12px 6px; }
+  .gt-row { background: var(--card); border-radius: 12px; padding: 14px 12px; margin-bottom: 10px; font-size: 22px; font-weight: 700; color: #4d5c70; }
+  .gt-row .u { display: inline-block; min-width: 56px; text-align: center; border-bottom: 3px solid; padding-bottom: 2px; }
+  .gt-row .t { text-align: right; font-size: 18px; }
+  .gt-row.total .lbl { font-weight: 400; }
+
+  /* sheets and dialogs */
+  .shade { position: fixed; inset: 0; background: rgba(20,28,38,.55); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+  .shade.center { align-items: center; }
+  .sheet { background: #fff; width: 100%; max-width: 540px; border-radius: 26px 26px 0 0; padding: 14px 22px 26px; max-height: 92vh; overflow-y: auto; }
+  .sheet .grab { width: 54px; height: 5px; border-radius: 3px; background: #dbe2ea; margin: 0 auto 18px; }
+  .sheet h3 { font-size: 26px; font-weight: 500; margin: 6px 0 10px; }
+  .sheet p { color: var(--muted); font-size: 16px; }
+  .opt { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; background: #f5f7fa; border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 12px; font-size: 18px; }
+  .opt.on { background: #ebf2fb; border: 2px solid var(--p1); }
+  .opt small { display: block; color: var(--muted); font-size: 15px; margin-top: 4px; }
+  .opt .shirt { width: 32px; height: 26px; border-radius: 6px 6px 4px 4px; flex: none; }
+  .dialog { background: #fff; width: 88%; max-width: 440px; border-radius: 4px; padding: 24px 24px 12px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+  .dialog h3 { margin: 0 0 12px; font-size: 24px; }
+  .dialog p { margin: 0 0 18px; font-size: 18px; }
+  .dialog .btns { display: flex; justify-content: flex-end; gap: 18px; }
+  .dialog .btns button { color: #2f7d6d; font-weight: 700; font-size: 16px; padding: 10px 4px; text-transform: uppercase; }
+  .hc { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0 16px; }
+  .hc .box { border: 1px solid var(--line); border-radius: 14px; padding: 10px; text-align: center; }
+  .hc .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hc .val { font-size: 40px; font-weight: 800; color: #4d5c70; font-variant-numeric: tabular-nums; }
+  .hc .step { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hc .step button { background: #eef2f6; border-radius: 10px; padding: 10px 0; font-size: 22px; font-weight: 700; }
+  .toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<datalist id="names">{% for n in names %}<option value="{{ n }}">{% endfor %}</datalist>
+
+<script>
+/* ------------------------------------------------------------------
+   Squash scorer. All rules run here in the browser; every change is
+   saved to the server (and kept on this phone) straight away.
+   ------------------------------------------------------------------ */
+const SAVED = {{ state|tojson }};          // saved match (null for a new one)
+const MATCH_ID = {{ match_id|tojson }};
+const PALETTE = ['#E9A15B','#7DB9EF','#EF8A96','#84CBB8','#6B5DB5','#8A909C',
+                 '#FFFFFF','#B06BCB','#4A6A4E','#465A78','#D4B35A','#1A1A1A'];
+const BETWEEN_GAMES_SECS = 90;
+const WARMUP_SECS = 300;
+
+let S = SAVED || {
+  v: 1, status: 'setup', type: 'singles',
+  p: [{ name: '', colour: '#2C5D8F' }, { name: '', colour: '#A6472A' }],
+  target: 15, bestOf: 3,
+  games: [], matchStart: null, winner: null, endReason: ''
+};
+S.id = S.id || MATCH_ID || null;
+let UI = { sheet: null, dialog: null, selected: 0, warmupEnd: null, warmupLeft: WARMUP_SECS, err: '', saveState: '' };
+
+/* ---------- helpers ---------- */
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const other = (i) => 1 - i;
+const now = () => Date.now();
+const needed = () => Math.floor(S.bestOf / 2) + 1;
+const game = () => S.games[S.games.length - 1];
+const gamesWon = (i) => S.games.filter((g) => g.winner === i).length;
+function mmss(ms) {
+  if (ms == null || ms < 0) ms = 0;
+  const t = Math.floor(ms / 1000), m = Math.floor(t / 60), s = t % 60;
+  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+function textOn(hex) {
+  const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62 ? '#1f2d3d' : '#ffffff';
+}
+const col = (i) => S.p[i].colour;
+const nm = (i) => S.p[i].name || ('Player ' + (i + 1));
+function avatar(i, size) {
+  const c = col(i) === '#FFFFFF' ? '#9aa5b1' : col(i);
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M5.5 19.5v-1.2c0-2 1.6-3.6 3.6-3.6h5.8c2 0 3.6 1.6 3.6 3.6v1.2c0 .6-.4 1-1 1H6.5c-.6 0-1-.4-1-1z"/></svg>`;
+}
+function ringStyle(i) { const c = col(i) === '#FFFFFF' ? '#cfd6de' : col(i); return `border-color:${c}`; }
+
+/* ---------- the rules ---------- */
+function gameWinnerByScore(g) {
+  for (const i of [0, 1]) {
+    if (g.score[i] >= S.target && g.score[i] - g.score[other(i)] >= 2) return i;
+  }
+  return null;
+}
+function ballText(g) {
+  for (const i of [0, 1]) {
+    const s = g.score[i] + 1, o = g.score[other(i)];
+    if (s >= S.target && s - o >= 2) return (gamesWon(i) === needed() - 1 ? 'MATCH BALL ' : 'GAME BALL ') + nm(i).toUpperCase();
+  }
+  return '';
+}
+function snapshot(g) { return { score: g.score.slice(), server: g.server, side: g.side }; }
+
+/* a rally (or decision) that ends with player w winning the point */
+function awardRally(g, w, kind, by, chips) {
+  const before = snapshot(g);
+  if (w === g.server) g.side = g.side === 'R' ? 'L' : 'R';   // server keeps serve, changes box
+  else { g.server = w; g.side = 'R'; }                        // hand-out: new server starts on the right
+  g.score[w] += 1;
+  chips.push({ s: w, t: g.score[w] + g.side });
+  g.rallies.push({ k: kind, by: by, win: w, before: before, chips: chips, at: now() });
+}
+
+function wonRally(i) { awardRally(game(), i, 'won', i, []); afterPoint(); }
+function letDecision(i, d) {
+  const g = game();
+  if (d === 'let') g.rallies.push({ k: 'let', by: i, win: null, before: snapshot(g), chips: [{ s: i, t: 'LET' }], at: now() });
+  if (d === 'stroke') awardRally(g, i, 'stroke', i, [{ s: i, t: 'ST' }]);
+  if (d === 'nolet') awardRally(g, other(i), 'nolet', i, [{ s: i, t: 'NL' }]);
+  UI.sheet = null; afterPoint();
+}
+function otherDecision(i, d) {
+  const g = game();
+  UI.sheet = null;
+  if (d === 'cw') { g.rallies.push({ k: 'cw', by: i, win: null, before: snapshot(g), chips: [{ s: i, t: 'CW' }], at: now() }); return changed(); }
+  if (d === 'cs') { awardRally(g, other(i), 'cs', i, [{ s: i, t: 'CS' }]); return afterPoint(); }
+  if (d === 'cg') {   // conduct game: the game goes to the opponent
+    g.rallies.push({ k: 'cg', by: i, win: other(i), before: snapshot(g), chips: [{ s: i, t: 'CG' }], at: now() });
+    return finishGame(other(i));
+  }
+  if (d === 'concede') {
+    g.rallies.push({ k: 'concede', by: i, win: other(i), before: snapshot(g), chips: [{ s: i, t: 'RET' }], at: now() });
+    g.t1 = now(); S.winner = other(i); S.endReason = nm(i) + ' conceded'; S.status = 'done';
+    return changed();
+  }
+}
+function afterPoint() {
+  const w = gameWinnerByScore(game());
+  if (w !== null) UI.dialog = { kind: 'gameover', w: w };
+  changed();
+}
+function undo() {
+  const g = game();
+  if (!g || !g.rallies.length) return;
+  const r = g.rallies.pop();
+  g.score = r.before.score; g.server = r.before.server; g.side = r.before.side;
+  UI.dialog = null; changed();
+}
+function finishGame(w) {
+  const g = game();
+  g.winner = w; g.t1 = now();
+  UI.dialog = null;
+  if (gamesWon(w) >= needed()) { S.winner = w; S.status = 'done'; }
+  else { S.status = 'between'; }
+  changed();
+}
+function startGame(server) {
+  const hc = UI.hc;
+  S.games.push({ n: S.games.length + 1, start: hc.slice(), score: hc.slice(), server: server, side: 'R', rallies: [], t0: now(), t1: null, winner: null });
+  if (!S.matchStart) S.matchStart = now();
+  S.status = 'playing'; UI.sheet = null; changed();
+}
+function openGameSetup() {
+  const last = game();
+  UI.hc = last ? last.start.slice() : [0, 0];
+  UI.firstServer = last && last.winner !== null ? last.winner : null;
+  S.status = 'gamesetup'; UI.sheet = 'gamesetup'; render();
+}
+
+/* ---------- saving ---------- */
+let saveTimer = null, saving = false, dirty = false;
+function changed() { render(); queueSave(); }
+function queueSave() {
+  dirty = true;
+  try { localStorage.setItem('squash_scorer_current', JSON.stringify(S)); } catch (e) {}
+  clearTimeout(saveTimer); saveTimer = setTimeout(save, 250);
+}
+async function save() {
+  if (saving) { saveTimer = setTimeout(save, 500); return; }
+  if (!dirty) return true;
+  saving = true; dirty = false;
+  try {
+    const res = await fetch('/scorer/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: S.id, state: S }) });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'save failed');
+    if (!S.id) { S.id = data.id; history.replaceState(null, '', '/scorer/play/' + data.id); }
+    UI.saveState = 'Saved'; saving = false; showSaved(); return true;
+  } catch (e) {
+    dirty = true; saving = false; UI.saveState = 'Not saved yet - will keep trying'; showSaved();
+    saveTimer = setTimeout(save, 5000); return false;
+  }
+}
+function showSaved() { const el = $('#saved'); if (el) { el.textContent = UI.saveState; el.className = 'saved' + (UI.saveState.startsWith('Not') ? ' bad' : ''); } }
+async function saveAndGo(url) {
+  dirty = true; const ok = await save();
+  if (ok) location.href = url;
+  else alert('Could not save - check the signal and try again.');
+}
+
+/* ---------- screens ---------- */
+function render() {
+  const app = $('#app');
+  const v = { setup: viewSetup, warmup: viewWarmup, gamesetup: viewPlaying, playing: viewPlaying, between: viewSummary, done: viewSummary }[S.status] || viewSetup;
+  app.innerHTML = v() + viewSheet() + viewDialog();
+  tick();
+}
+
+function viewSetup() {
+  const fmt = `PAR ${S.target}`, fmtSub = `Best of ${S.bestOf} games &middot; win by 2`;
+  return `
+  <div class="bar"><button class="link" data-a="exit">&lsaquo; Matches</button><span></span></div>
+  <div class="brand"><div class="logo"><svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#a6472a" stroke-width="2.2" stroke-linecap="round"><circle cx="13.5" cy="8.5" r="5"/><path d="M10 12 3.5 18.5"/><circle cx="17.5" cy="18" r="2.2"/></svg></div><h1>Squash</h1></div>
+  <p class="sub">A few details, then you're ready to play.</p>
+  <h2 class="section">Match type</h2>
+  <div class="chips"><button class="chip on">Singles</button><button class="chip off" disabled>Doubles (later)</button></div>
+  <h2 class="section">Players</h2>
+  ${[0, 1].map((i) => `
+    <div class="pcard"><label style="color:${i ? 'var(--p2)' : 'var(--p1)'}">Player ${i + 1}</label>
+    <input id="name${i}" list="names" autocomplete="off" placeholder="Player ${i + 1}" value="${esc(S.p[i].name)}"></div>`).join('')}
+  <h2 class="section">Format &amp; rules</h2>
+  <div class="fcard"><div><b>${fmt}</b><div class="muted">${fmtSub}</div><div class="muted" style="font-size:14px">Starting handicaps are set before each game.</div></div>
+    <button class="change" data-a="format">Change &rarr;</button></div>
+  <div class="err">${esc(UI.err)}</div>
+  <button class="primary" data-a="toWarmup">Review &amp; warm up</button>`;
+}
+
+function viewWarmup() {
+  const left = UI.warmupEnd ? Math.max(0, UI.warmupEnd - now()) : UI.warmupLeft * 1000;
+  return `
+  <div class="bar"><button class="icon" data-a="toSetup">&lsaquo;</button><h1 style="flex:1">Warm Up</h1><button class="icon next" data-a="skipWarmup">&rarr;</button></div>
+  <div class="people">${[0, 1].map((i) => `
+    <button class="person" data-a="pick" data-i="${i}"><div class="ring ${UI.selected === i ? 'sel' : ''}" style="${ringStyle(i)}">${avatar(i, 54)}</div><div class="name">${esc(nm(i))}</div></button>`).join('')}</div>
+  <div style="color:var(--muted);font-size:18px;margin:22px 6px 4px">Player Colour &middot; <b style="color:var(--ink)">${esc(nm(UI.selected))}</b></div>
+  <div class="palette">${PALETTE.map((c) => `<button class="swatch ${col(UI.selected) === c ? 'mine' : ''}" style="background:${c}" data-a="colour" data-c="${c}"></button>`).join('')}</div>
+  <div class="timer-big"><svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#22374e" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V10M10 2.5h4M18.5 6l1.2-1.2"/></svg><span id="warm">${mmss(left)}</span></div>
+  <button class="primary" data-a="warmup">${UI.warmupEnd ? 'Stop Warm-up' : (UI.warmupLeft < WARMUP_SECS ? 'Resume Warm-up' : 'Start Warm-up')}</button>
+  <button class="ghost" data-a="skipWarmup">${UI.warmupLeft < WARMUP_SECS || UI.warmupEnd ? 'Start the match' : 'Skip Warm-up'}</button>
+  <p class="hint">Tap a player, then a colour, to match it to them.</p>`;
+}
+
+function chipHtml(ch) {
+  const c = col(ch.s), fg = textOn(c);
+  const border = c === '#FFFFFF' ? 'border:1px solid #cfd6de;' : '';
+  return `<span class="c ${ch.s === 0 ? 'l' : 'r'}" style="background:${c};color:${fg};${border}">${esc(ch.t)}</span>`;
+}
+
+function viewPlaying() {
+  const g = game();
+  if (!g) return `<div class="bar"><h1>Game 1 (0 - 0)</h1><button class="link" data-a="saveExit">Save &amp; exit</button></div>` + peopleRow();
+  const chips = [];
+  g.rallies.forEach((r) => r.chips.forEach((c) => chips.push(c)));
+  chips.reverse();
+  const card = (i) => {
+    const c = col(i), serving = g.server === i;
+    return `<div class="score" style="border-bottom-color:${c === '#FFFFFF' ? '#cfd6de' : c}">
+      ${serving ? `<button class="side" data-a="side" style="background:${c};color:${textOn(c)};${c === '#FFFFFF' ? 'border:1px solid #cfd6de;' : ''}">${g.side}</button>` : ''}
+      <div class="n ${g.score[i] < 0 ? 'neg' : ''}">${g.score[i]}</div>
+      <div class="serving">${serving ? 'Serving' : ''}</div></div>`;
+  };
+  const buttons = (i) => `
+      <button class="act won" data-a="won" data-i="${i}">WON<br>RALLY</button>
+      <button class="act let" data-a="let" data-i="${i}">LET CALL</button>
+      <button class="act other" data-a="other" data-i="${i}">OTHER</button>`;
+  return `
+  <div class="bar"><h1>Game ${g.n} (${gamesWon(0)} - ${gamesWon(1)})</h1><button class="link" data-a="saveExit">Save &amp; exit</button></div>
+  ${peopleRow()}
+  <div class="ball">${ballText(g)}</div>
+  <div class="board">
+    <div class="col">${card(0)}${buttons(0)}</div>
+    <div class="line" id="line"><div class="stem"></div><div class="tl">${chips.map(chipHtml).join('')}</div></div>
+    <div class="col">${card(1)}${buttons(1)}</div>
+  </div>
+  <div class="times">
+    <div><div>Match Time</div><div class="v" id="mtime">00:00</div></div>
+    <div style="text-align:right"><div>Game Time</div><div class="v" id="gtime">00:00</div></div>
+  </div>
+  <button class="undo" data-a="undo" ${g.rallies.length ? '' : 'disabled style="opacity:.4"'}>Undo</button>
+  <div class="saved" id="saved">${esc(UI.saveState)}</div>`;
+}
+function peopleRow() {
+  return `<div class="people">${[0, 1].map((i) => `<div class="person"><div class="ring" style="${ringStyle(i)}">${avatar(i, 54)}</div><div class="name">${esc(nm(i))}</div></div>`).join('')}</div>`;
+}
+
+function viewSummary() {
+  const done = S.status === 'done';
+  const rows = S.games.filter((g) => g.winner !== null || done).map((g) => {
+    const w = g.winner;
+    return `<div class="gt-row"><span>#${g.n}</span>
+      <span><span class="u" style="border-color:${w === 0 ? '#d4b35a' : '#e04848'}">${g.score[0]}</span></span>
+      <span><span class="u" style="border-color:${w === 1 ? '#d4b35a' : '#e04848'}">${g.score[1]}</span></span>
+      <span class="t">${mmss((g.t1 || now()) - g.t0)}</span></div>`;
+  }).join('');
+  const played = S.games;
+  const tot = [0, 1].map((i) => played.reduce((a, g) => a + g.score[i], 0));
+  const totalTime = played.reduce((a, g) => a + ((g.t1 || now()) - g.t0), 0);
+  return `
+  <div class="bar"><h1>Summary</h1>${done ? '' : '<button class="link" data-a="saveExit">Save &amp; exit</button>'}</div>
+  <div class="people" style="align-items:center">
+    <div class="person"><div class="ring" style="${ringStyle(0)}">${avatar(0, 54)}</div><div class="name">${esc(nm(0))}</div></div>
+    ${done ? `<div class="done-title">MATCH<br>COMPLETED</div>` : ''}
+    <div class="person"><div class="ring" style="${ringStyle(1)}">${avatar(1, 54)}</div><div class="name">${esc(nm(1))}</div></div>
+  </div>
+  <div class="games-big"><div class="g">${gamesWon(0)}</div><div class="sep"></div><div class="g">${gamesWon(1)}</div></div>
+  ${done && S.endReason ? `<p class="hint" style="margin-top:-6px">${esc(S.endReason)}</p>` : ''}
+  <div class="gt-head"><span>Game</span><span>Points</span><span>Points</span><span style="text-align:right">Time</span></div>
+  ${rows}
+  <div class="gt-row total"><span class="lbl">Total</span><span style="color:${col(0) === '#FFFFFF' ? '#4d5c70' : col(0)}">${tot[0]}</span><span style="color:${col(1) === '#FFFFFF' ? '#4d5c70' : col(1)}">${tot[1]}</span><span class="t">${mmss(totalTime)}</span></div>
+  ${done ? `
+    <button class="primary" data-a="finish">Save</button>
+    <button class="ghost" style="color:var(--muted);font-weight:500;font-size:15px" data-a="undoLastGame">Made a mistake? Go back into the last game</button>` : `
+    <div class="timer-big" style="font-size:44px;margin-top:30px"><div style="font-size:18px;font-weight:400;color:var(--muted);text-align:center">Between games<br><span id="between" style="font-size:44px;font-weight:800;color:#4d5c70">00:00</span></div></div>
+    <button class="primary" data-a="continue">Continue Match</button>
+    <button class="ghost" style="color:var(--muted);font-weight:500;font-size:15px" data-a="undoLastGame">Made a mistake? Go back into the last game</button>`}
+  <div class="saved" id="saved">${esc(UI.saveState)}</div>`;
+}
+
+function viewSheet() {
+  if (UI.sheet === 'format') {
+    return `<div class="shade" data-a="closeSheet"><div class="sheet" data-stop="1"><div class="grab"></div><h3>Format &amp; rules</h3>
+      <h2 class="section">Scoring format</h2>
+      ${[11, 15].map((t) => `<button class="opt ${S.target === t ? 'on' : ''}" data-a="target" data-t="${t}"><div>PAR ${t}<small>Point-a-rally to ${t} &middot; win by 2</small></div></button>`).join('')}
+      <h2 class="section">Games</h2>
+      <div class="toggle">${[3, 5].map((b) => `<button class="opt ${S.bestOf === b ? 'on' : ''}" style="justify-content:center" data-a="bestOf" data-b="${b}">Best of ${b}</button>`).join('')}</div>
+      <button class="primary" data-a="closeSheet">Done</button></div></div>`;
+  }
+  if (UI.sheet === 'gamesetup') {
+    const n = S.games.length + 1;
+    return `<div class="shade"><div class="sheet" data-stop="1"><div class="grab"></div>
+      <h3>Game ${n}: starting handicap</h3>
+      <p>Each player's starting score. Tap &minus; to go below zero.</p>
+      <div class="hc">${[0, 1].map((i) => `<div class="box" style="border-top:6px solid ${col(i) === '#FFFFFF' ? '#cfd6de' : col(i)}">
+        <div class="nm">${esc(nm(i))}</div><div class="val">${UI.hc[i]}</div>
+        <div class="step"><button data-a="hc" data-i="${i}" data-d="-1">&minus;</button><button data-a="hc" data-i="${i}" data-d="1">+</button></div></div>`).join('')}</div>
+      <h3 style="font-size:22px">Who serves first?</h3>
+      <p style="margin-top:0">${n > 1 && UI.firstServer !== null ? `${esc(nm(UI.firstServer))} won the last game, so normally serves first.` : 'Choose the first server to start the game.'}</p>
+      ${[0, 1].map((i) => `<button class="opt ${UI.firstServer === i ? 'on' : ''}" data-a="serveFirst" data-i="${i}"><span class="shirt" style="background:${col(i)};${col(i) === '#FFFFFF' ? 'border:1px solid #cfd6de' : ''}"></span><div>${esc(nm(i))}<small>Serve first</small></div></button>`).join('')}
+      <p>The first serve starts in the right service box. Tap "R" on the scoring screen to change sides.</p>
+      ${n > 1 ? '' : '<button class="ghost" style="color:var(--muted);font-weight:500;font-size:15px" data-a="backWarmup">Back to warm-up</button>'}
+      </div></div>`;
+  }
+  if (UI.sheet && UI.sheet.kind === 'let') {
+    const i = UI.sheet.i;
+    return `<div class="shade" data-a="closeSheet"><div class="sheet" data-stop="1"><div class="grab"></div><h3>Let call: ${esc(nm(i))}</h3>
+      <p>${esc(nm(i))} asked for a let. What is the decision?</p>
+      <button class="opt" data-a="letD" data-d="let"><div>Yes, let<small>Replay the rally - no change to the score</small></div></button>
+      <button class="opt" data-a="letD" data-d="stroke"><div>Stroke to ${esc(nm(i))}<small>${esc(nm(i))} wins the rally</small></div></button>
+      <button class="opt" data-a="letD" data-d="nolet"><div>No let<small>${esc(nm(other(i)))} wins the rally</small></div></button>
+      <button class="ghost" style="color:var(--muted)" data-a="closeSheet">Cancel</button></div></div>`;
+  }
+  if (UI.sheet && UI.sheet.kind === 'other') {
+    const i = UI.sheet.i;
+    return `<div class="shade" data-a="closeSheet"><div class="sheet" data-stop="1"><div class="grab"></div><h3>Other: ${esc(nm(i))}</h3>
+      <button class="opt" data-a="otherD" data-d="cw"><div>Conduct warning<small>Noted on the timeline - no change to the score</small></div></button>
+      <button class="opt" data-a="otherD" data-d="cs"><div>Conduct stroke against ${esc(nm(i))}<small>${esc(nm(other(i)))} wins the rally</small></div></button>
+      <button class="opt" data-a="otherD" data-d="cg"><div>Conduct game against ${esc(nm(i))}<small>${esc(nm(other(i)))} is awarded this game</small></div></button>
+      <button class="opt" data-a="otherD" data-d="concede"><div>${esc(nm(i))} concedes the match<small>Injury or retirement - ${esc(nm(other(i)))} wins the match</small></div></button>
+      <button class="ghost" style="color:var(--muted)" data-a="closeSheet">Cancel</button></div></div>`;
+  }
+  return '';
+}
+
+function viewDialog() {
+  if (UI.dialog && UI.dialog.kind === 'gameover') {
+    const w = UI.dialog.w, match = gamesWon(w) + 1 >= needed();
+    return `<div class="shade center"><div class="dialog"><h3>${esc(nm(w))} won the ${match ? 'match' : 'game'}</h3>
+      <p>Are you sure you want to end this game?</p>
+      <div class="btns"><button data-a="finishGame">Yes, finish game</button><button data-a="undo">No, undo</button></div></div></div>`;
+  }
+  if (UI.dialog && UI.dialog.kind === 'confirm') {
+    return `<div class="shade center"><div class="dialog"><h3>${esc(UI.dialog.title)}</h3><p>${esc(UI.dialog.text)}</p>
+      <div class="btns"><button data-a="${UI.dialog.yes}">Yes</button><button data-a="closeDialog">No</button></div></div></div>`;
+  }
+  return '';
+}
+
+/* ---------- timers ---------- */
+function tick() {
+  const g = game();
+  const m = $('#mtime'), gt = $('#gtime'), b = $('#between'), w = $('#warm');
+  if (m && S.matchStart) m.textContent = mmss(now() - S.matchStart);
+  if (gt && g) gt.textContent = mmss((g.t1 || now()) - g.t0);
+  if (b && g && g.t1) {
+    const secs = (now() - g.t1) / 1000;
+    b.textContent = mmss(now() - g.t1);
+    b.style.color = secs >= BETWEEN_GAMES_SECS ? '#c0392b' : '#4d5c70';
+  }
+  if (w && UI.warmupEnd) {
+    const left = UI.warmupEnd - now();
+    w.textContent = mmss(left);
+    if (left <= 0) { UI.warmupEnd = null; UI.warmupLeft = 0; if (navigator.vibrate) navigator.vibrate([300, 150, 300]); render(); }
+  }
+}
+setInterval(tick, 500);
+
+/* ---------- taps ---------- */
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el) return;
+  if (el.classList.contains('shade') && e.target.closest('[data-stop]')) return;   // tap inside a sheet, not on the shade
+  const a = el.dataset.a, i = el.dataset.i !== undefined ? Number(el.dataset.i) : null;
+  const readNames = () => { for (const k of [0, 1]) { const inp = $('#name' + k); if (inp) S.p[k].name = inp.value.trim(); } };
+  switch (a) {
+    case 'exit': location.href = '/scorer'; break;
+    case 'format': readNames(); UI.sheet = 'format'; render(); break;
+    case 'target': S.target = Number(el.dataset.t); render(); break;
+    case 'bestOf': S.bestOf = Number(el.dataset.b); render(); break;
+    case 'closeSheet': UI.sheet = null; render(); break;
+    case 'toWarmup':
+      readNames();
+      if (!S.p[0].name || !S.p[1].name) { UI.err = 'Please type both players\' names.'; return render(); }
+      if (S.p[0].name.toLowerCase() === S.p[1].name.toLowerCase()) { UI.err = 'The two players need different names.'; return render(); }
+      UI.err = ''; S.status = 'warmup'; UI.selected = 0; changed(); break;
+    case 'toSetup': S.status = 'setup'; UI.warmupEnd = null; changed(); break;
+    case 'pick': UI.selected = i; render(); break;
+    case 'colour': S.p[UI.selected].colour = el.dataset.c; if (UI.selected === 0) UI.selected = 1; changed(); break;
+    case 'warmup':
+      if (UI.warmupEnd) { UI.warmupLeft = Math.max(0, Math.round((UI.warmupEnd - now()) / 1000)); UI.warmupEnd = null; }
+      else { UI.warmupEnd = now() + (UI.warmupLeft || WARMUP_SECS) * 1000; }
+      render(); break;
+    case 'skipWarmup': UI.warmupEnd = null; openGameSetup(); break;
+    case 'backWarmup': UI.sheet = null; S.status = 'warmup'; render(); break;
+    case 'hc': UI.hc[i] = Math.max(-50, Math.min(S.target - 1, UI.hc[i] + Number(el.dataset.d))); render(); break;
+    case 'serveFirst': startGame(i); break;
+    case 'won': wonRally(i); break;
+    case 'let': UI.sheet = { kind: 'let', i: i }; render(); break;
+    case 'letD': letDecision(UI.sheet.i, el.dataset.d); break;
+    case 'other': UI.sheet = { kind: 'other', i: i }; render(); break;
+    case 'otherD':
+      if (el.dataset.d === 'cg' || el.dataset.d === 'concede') {
+        const who = UI.sheet.i, d = el.dataset.d;
+        UI.pending = { who: who, d: d }; UI.sheet = null;
+        UI.dialog = { kind: 'confirm', title: d === 'cg' ? 'Award the game?' : 'End the match?',
+          text: d === 'cg' ? `${nm(other(who))} will be given game ${game().n}.` : `${nm(who)} concedes; ${nm(other(who))} wins the match.`, yes: 'confirmOther' };
+        render();
+      } else otherDecision(UI.sheet.i, el.dataset.d);
+      break;
+    case 'confirmOther': UI.dialog = null; otherDecision(UI.pending.who, UI.pending.d); break;
+    case 'closeDialog': UI.dialog = null; render(); break;
+    case 'side': { const g = game(); g.side = g.side === 'R' ? 'L' : 'R'; changed(); break; }
+    case 'undo': undo(); break;
+    case 'finishGame': finishGame(UI.dialog.w); break;
+    case 'continue': openGameSetup(); break;
+    case 'undoLastGame':
+      UI.dialog = { kind: 'confirm', title: 'Go back into the last game?', text: 'The game is reopened so you can Undo the last rally.', yes: 'reopen' }; render(); break;
+    case 'reopen': {
+      const g = game(); UI.dialog = null;
+      if (g) { g.winner = null; g.t1 = null; S.winner = null; S.endReason = ''; S.status = 'playing';
+        const last = g.rallies[g.rallies.length - 1];
+        if (last && (last.k === 'cg' || last.k === 'concede')) g.rallies.pop(); }
+      changed(); break;
+    }
+    case 'saveExit': saveAndGo('/scorer'); break;
+    case 'finish': dirty = true; save().then((ok) => { if (ok) location.href = '/scorer/view/' + S.id; else alert('Could not save - check the signal and try again.'); }); break;
+  }
+});
+
+/* reopening a match that was in the middle of choosing the next game's set-up */
+if (S.status === 'gamesetup') { const last = game(); UI.hc = last ? last.start.slice() : [0, 0]; UI.firstServer = last && last.winner !== null ? last.winner : null; UI.sheet = 'gamesetup'; }
+render();
+</script>
+</body>
+</html>

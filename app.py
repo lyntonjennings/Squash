@@ -1,4 +1,5 @@
-from flask import Flask, render_template_string, request, redirect, url_for, session
+from flask import Flask, render_template, render_template_string, request, redirect, url_for, session, jsonify
+import json
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -59,6 +60,19 @@ class Receipt(db.Model):
 class Setting(db.Model):
     key = db.Column(db.String(50), primary_key=True)
     value = db.Column(db.String(200), nullable=False)
+
+class ScoredMatch(db.Model):
+    """A match scored with the Scorer. The full rally-by-rally record is kept as JSON in 'data'."""
+    id = db.Column(db.Integer, primary_key=True)
+    created = db.Column(db.String(20), nullable=False)       # 'YYYY-MM-DD HH:MM'
+    updated = db.Column(db.String(20), nullable=False)
+    player1 = db.Column(db.String(100), nullable=False)
+    player2 = db.Column(db.String(100), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default='in_progress')   # 'in_progress' or 'completed'
+    games_score = db.Column(db.String(10), nullable=False, default='0-0')
+    score_line = db.Column(db.String(120), nullable=False, default='')        # e.g. "15-5, 15-1"
+    winner = db.Column(db.String(100), nullable=False, default='')
+    data = db.Column(db.Text, nullable=False)
 
 def add_column_if_missing(table, column, definition):
     """Add a new column to an existing table (the database keeps all its data)."""
@@ -132,6 +146,7 @@ TEMPLATE = """
                 <a href="/matches" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Matches</a>
                 <a href="/finances" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Finances</a>
                 <a href="/statement" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium">Statement</a>
+                <a href="/scorer" class="px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-sm font-medium">Scorer</a>
                 
                 {% if session.get('admin') %}
                     <span class="ml-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">Unlocked (Admin)</span>
@@ -418,6 +433,156 @@ TEMPLATE = """
                     {% endfor %}
                 </div>
             </div>
+        </div>
+
+        {% elif active_tab == 'scorer' %}
+        <!-- SCORER: MATCH LIST -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                    <h2 class="text-xl font-bold">Scorer</h2>
+                    <p class="text-sm text-slate-500">Score a match on your phone; results are saved here.</p>
+                </div>
+                {% if session.get('admin') %}
+                <a href="/scorer/new" class="px-5 py-3 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-xl">+ New match</a>
+                {% else %}
+                <button onclick="openPinModal()" class="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-amber-800 text-sm font-semibold rounded-lg">Enter PIN to score</button>
+                {% endif %}
+            </div>
+            {% if message %}<p class="text-sm text-rose-600 mb-3">{{ message }}</p>{% endif %}
+
+            {% if in_progress %}
+            <h3 class="text-sm font-semibold text-slate-500 uppercase mb-2">In progress</h3>
+            <div class="space-y-2 mb-6">
+                {% for m in in_progress %}
+                <div class="border border-amber-200 bg-amber-50 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-sm">
+                        <div class="font-semibold">{{ m.player1 }} v {{ m.player2 }}</div>
+                        <div class="text-xs text-slate-500">Started {{ m.created|uk_date_time }} &middot; games {{ m.games_score }}{% if m.score_line %} &middot; {{ m.score_line }}{% endif %}</div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        {% if session.get('admin') %}
+                        <a href="/scorer/play/{{ m.id }}" class="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-sm font-semibold rounded-lg">Resume</a>
+                        <form method="POST" action="/scorer/delete/{{ m.id }}" onsubmit="if (!confirm('Delete this unfinished match?')) event.preventDefault()">
+                            <button type="submit" class="text-xs text-rose-500 hover:underline">Delete</button>
+                        </form>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            <h3 class="text-sm font-semibold text-slate-500 uppercase mb-2">Results</h3>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse text-sm">
+                    <thead>
+                        <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
+                            <th class="py-2 px-2">Date</th>
+                            <th class="py-2 px-2">Match</th>
+                            <th class="py-2 px-2 text-center">Games</th>
+                            <th class="py-2 px-2">Scores</th>
+                            <th class="py-2 px-2"></th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for m in completed %}
+                        <tr>
+                            <td class="py-2 px-2 whitespace-nowrap">{{ m.created|uk_date_time }}</td>
+                            <td class="py-2 px-2">
+                                <span class="{% if m.winner == m.player1 %}font-bold text-emerald-700{% endif %}">{{ m.player1 }}</span> v
+                                <span class="{% if m.winner == m.player2 %}font-bold text-emerald-700{% endif %}">{{ m.player2 }}</span>
+                            </td>
+                            <td class="py-2 px-2 text-center font-semibold">{{ m.games_score }}</td>
+                            <td class="py-2 px-2 text-slate-600 whitespace-nowrap">{{ m.score_line }}</td>
+                            <td class="py-2 px-2 text-right"><a href="/scorer/view/{{ m.id }}" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-xs font-medium rounded-lg">View</a></td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="5" class="py-4 px-2 text-center italic text-slate-400">No finished matches yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        {% elif active_tab == 'scorer_view' %}
+        <!-- SCORER: ONE MATCH -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 print:shadow-none print:border-0 print:p-0">
+            <div class="flex flex-wrap items-start justify-between gap-2 mb-4">
+                <div>
+                    <a href="/scorer" class="print:hidden text-sm text-slate-600 hover:text-emerald-700">&larr; Scorer</a>
+                    <h2 class="text-xl font-bold mt-1">
+                        <span style="color: {{ view.colours[0] }}">{{ view.names[0] }}</span> v
+                        <span style="color: {{ view.colours[1] }}">{{ view.names[1] }}</span>
+                    </h2>
+                    <p class="text-sm text-slate-600">{{ m.created|uk_date_time }} &middot; PAR {{ view.target }}, best of {{ view.best_of }}
+                        {% if view.winner %}&middot; won by <b>{{ view.winner }}</b> {{ m.games_score }}{% else %}&middot; <span class="text-amber-600 font-semibold">in progress</span>{% endif %}</p>
+                    {% if view.end_reason %}<p class="text-sm text-slate-500">{{ view.end_reason }}</p>{% endif %}
+                </div>
+                <div class="print:hidden flex gap-2">
+                    <button type="button" onclick="window.print()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg">Print</button>
+                    {% if session.get('admin') %}
+                    <form method="POST" action="/scorer/delete/{{ m.id }}" onsubmit="if (!confirm('Delete this match result for good?')) event.preventDefault()">
+                        <button type="submit" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-medium rounded-lg">Delete</button>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="overflow-x-auto mb-6">
+                <table class="w-full text-left border-collapse text-sm">
+                    <thead>
+                        <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
+                            <th class="py-2 px-2">Game</th>
+                            <th class="py-2 px-2 text-center">Handicap start</th>
+                            <th class="py-2 px-2 text-center">{{ view.names[0] }}</th>
+                            <th class="py-2 px-2 text-center">{{ view.names[1] }}</th>
+                            <th class="py-2 px-2 text-right">Time</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for g in view.games %}
+                        <tr>
+                            <td class="py-2 px-2">#{{ g.n }}</td>
+                            <td class="py-2 px-2 text-center text-slate-500">{{ g.start[0] }} / {{ g.start[1] }}</td>
+                            <td class="py-2 px-2 text-center {% if g.winner == 0 %}font-bold text-emerald-700{% endif %}">{{ g.score[0] }}</td>
+                            <td class="py-2 px-2 text-center {% if g.winner == 1 %}font-bold text-emerald-700{% endif %}">{{ g.score[1] }}</td>
+                            <td class="py-2 px-2 text-right">{{ g.time }}</td>
+                        </tr>
+                        {% endfor %}
+                        <tr class="font-semibold">
+                            <td class="py-2 px-2">Total</td><td></td>
+                            <td class="py-2 px-2 text-center">{{ view.totals[0] }}</td>
+                            <td class="py-2 px-2 text-center">{{ view.totals[1] }}</td>
+                            <td class="py-2 px-2 text-right">{{ view.total_time }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="font-bold mb-1">Score card</h3>
+            <p class="text-xs text-slate-500 mb-3">Each column is a rally: the winner's new score and the box they serve from next (R/L).
+                ST = stroke, NL = no let, LET = let (replayed), CW / CS / CG = conduct warning / stroke / game, RET = conceded. First column = starting handicap.</p>
+            {% for g in view.games %}
+            <div class="mb-5">
+                <h4 class="text-sm font-semibold mb-1">Game {{ g.n }} <span class="font-normal text-slate-500">&middot; {{ g.score[0] }}-{{ g.score[1] }}</span></h4>
+                <div class="overflow-x-auto">
+                    <table class="border-collapse text-xs font-mono">
+                        {% for side in [0, 1] %}
+                        <tr>
+                            <th class="sticky left-0 bg-white border border-slate-300 px-2 py-1.5 text-left font-sans font-semibold whitespace-nowrap" style="border-left: 6px solid {{ view.colours[side] }}">{{ view.names[side] }}</th>
+                            <td class="border border-slate-300 px-1.5 py-1.5 text-center bg-slate-100 text-slate-600">{{ g.start[side] }}</td>
+                            {% for cell in g.cells %}
+                            <td class="border border-slate-300 px-1.5 py-1.5 text-center whitespace-nowrap min-w-[2.4rem]">{{ cell[side] }}</td>
+                            {% endfor %}
+                        </tr>
+                        {% endfor %}
+                    </table>
+                </div>
+            </div>
+            {% else %}
+            <p class="text-sm italic text-slate-400">No games played.</p>
+            {% endfor %}
         </div>
 
         {% elif active_tab == 'statement' %}
@@ -780,6 +945,117 @@ def save_lineup(match_id):
         db.session.add(MatchPlayer(match_id=m.id, player_id=player_id, free=player_id in free_ids))
     db.session.commit()
     return redirect(url_for('matches_page') + f'#match-{m.id}')
+
+# ---------------- Scorer ----------------
+def scorer_summary(state):
+    """Work out the summary fields shown in the match list from a saved scorer state."""
+    games = [g for g in state.get('games', []) if isinstance(g, dict)]
+    won = [sum(1 for g in games if g.get('winner') == i) for i in (0, 1)]
+    names = [str(p.get('name', '')).strip()[:100] for p in state.get('p', [{}, {}])[:2]]
+    line = ', '.join(f"{g.get('score', [0, 0])[0]}-{g.get('score', [0, 0])[1]}" for g in games)
+    w = state.get('winner')
+    return {'names': names, 'games_score': f"{won[0]}-{won[1]}", 'score_line': line[:120],
+            'winner': names[w] if w in (0, 1) and state.get('status') == 'done' else '',
+            'completed': state.get('status') == 'done'}
+
+def known_player_names():
+    names = {p.name.strip() for p in Player.query.all()}
+    for m in ScoredMatch.query.all():
+        names.update((m.player1, m.player2))
+    return sorted(n for n in names if n)
+
+@app.template_filter('uk_date_time')
+def uk_date_time_filter(value):
+    try:
+        return datetime.strptime(value, '%Y-%m-%d %H:%M').strftime('%d/%m/%Y %H:%M')
+    except (TypeError, ValueError):
+        return value or ''
+
+@app.route('/scorer')
+def scorer_list():
+    matches = ScoredMatch.query.order_by(ScoredMatch.id.desc()).all()
+    return render_template_string(TEMPLATE, active_tab='scorer',
+                                  in_progress=[m for m in matches if m.status != 'completed'],
+                                  completed=[m for m in matches if m.status == 'completed'],
+                                  message=request.args.get('msg', ''))
+
+@app.route('/scorer/new')
+def scorer_new():
+    if not session.get('admin'):
+        return redirect(url_for('scorer_list', msg='Enter the PIN first to score a match.'))
+    return render_template('scorer.html', state=None, match_id=None, names=known_player_names())
+
+@app.route('/scorer/play/<int:match_id>')
+def scorer_play(match_id):
+    if not session.get('admin'):
+        return redirect(url_for('scorer_list', msg='Enter the PIN first to score a match.'))
+    m = db.get_or_404(ScoredMatch, match_id)
+    if m.status == 'completed':
+        return redirect(url_for('scorer_view', match_id=m.id))
+    return render_template('scorer.html', state=json.loads(m.data), match_id=m.id, names=known_player_names())
+
+@app.route('/scorer/api/save', methods=['POST'])
+def scorer_save():
+    if not session.get('admin'):
+        return jsonify(ok=False, error='Not unlocked - enter the PIN on the Scorer page.'), 403
+    payload = request.get_json(silent=True) or {}
+    state = payload.get('state')
+    if not isinstance(state, dict) or not isinstance(state.get('p'), list) or len(state['p']) < 2:
+        return jsonify(ok=False, error='Nothing to save.'), 400
+    data = json.dumps(state, separators=(',', ':'))
+    if len(data) > 1_000_000:
+        return jsonify(ok=False, error='Match record too large.'), 400
+    info = scorer_summary(state)
+    stamp = datetime.now().strftime('%Y-%m-%d %H:%M')
+    m = db.session.get(ScoredMatch, payload.get('id')) if isinstance(payload.get('id'), int) else None
+    if m is None:
+        m = ScoredMatch(created=stamp, data='{}', player1='', player2='')
+        db.session.add(m)
+    m.updated = stamp
+    m.player1, m.player2 = (info['names'][0] or 'Player 1'), (info['names'][1] or 'Player 2')
+    m.status = 'completed' if info['completed'] else 'in_progress'
+    m.games_score, m.score_line, m.winner = info['games_score'], info['score_line'], info['winner']
+    state['id'] = None          # the id lives in the table, not inside the record
+    m.data = json.dumps(state, separators=(',', ':'))
+    db.session.commit()
+    return jsonify(ok=True, id=m.id)
+
+@app.route('/scorer/view/<int:match_id>')
+def scorer_view(match_id):
+    m = db.get_or_404(ScoredMatch, match_id)
+    state = json.loads(m.data)
+    def mmss(ms):
+        secs = max(0, int((ms or 0) // 1000))
+        return f"{secs // 60:02d}:{secs % 60:02d}"
+    games, total_ms = [], 0
+    for g in state.get('games', []):
+        ms = (g.get('t1') or g.get('t0') or 0) - (g.get('t0') or 0)
+        total_ms += max(0, ms)
+        cells = []
+        for r in g.get('rallies', []):
+            cell = ['', '']
+            for ch in r.get('chips', []):
+                side = ch.get('s')
+                if side in (0, 1):
+                    cell[side] = (cell[side] + ' ' + str(ch.get('t', ''))).strip()
+            cells.append(cell)
+        games.append({'n': g.get('n'), 'start': g.get('start', [0, 0]), 'score': g.get('score', [0, 0]),
+                      'winner': g.get('winner'), 'time': mmss(ms), 'cells': cells})
+    names = [p.get('name', '') for p in state.get('p', [{}, {}])]
+    colours = [p.get('colour', '#334155') for p in state.get('p', [{}, {}])]
+    colours = ['#94a3b8' if c.upper() == '#FFFFFF' else c for c in colours]
+    view = {'names': names, 'colours': colours, 'target': state.get('target', 15), 'best_of': state.get('bestOf', 3),
+            'games': games, 'totals': [sum(g['score'][i] for g in games) for i in (0, 1)], 'total_time': mmss(total_ms),
+            'winner': m.winner, 'end_reason': state.get('endReason', '')}
+    return render_template_string(TEMPLATE, active_tab='scorer_view', m=m, view=view)
+
+@app.route('/scorer/delete/<int:match_id>', methods=['POST'])
+def scorer_delete(match_id):
+    if session.get('admin'):
+        m = db.get_or_404(ScoredMatch, match_id)
+        db.session.delete(m)
+        db.session.commit()
+    return redirect(url_for('scorer_list'))
 
 def build_statement(date_from='', date_to=''):
     """Kitty statement: opening balance, then payments in and expenses out by date, with a running balance.
